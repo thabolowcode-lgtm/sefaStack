@@ -35,6 +35,7 @@ class RunCreate(BaseModel):
     groups: List[str] = Field(default_factory=list)
     timeframe: Optional[str] = None
     dataset_id: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class IssueOut(BaseModel):
@@ -77,7 +78,20 @@ class RunOut(BaseModel):
     locked: bool = False
     contaminated: bool = False
     error: Optional[str] = None
+    notes: Optional[str] = None
     created_at: str
+
+
+class EaModifyRequest(BaseModel):
+    source: str = Field(min_length=1, max_length=100_000)
+
+
+class EaModifyResponse(BaseModel):
+    ok: bool
+    code: Optional[str] = None
+    summary: Optional[str] = None
+    warnings: List[str] = Field(default_factory=list)
+    reason: Optional[str] = None
 
 
 class HealthOut(BaseModel):

@@ -9,12 +9,14 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from .auth import get_current_user
 from .config import settings
+from .deepseek import modify_ea, modify_ea_logger
 from .queue import enqueue_training
-from .schemas import DatasetOut, HealthOut, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, ValidationOut
-from .security import run_limiter, upload_limiter
+from .schemas import DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, ValidationOut
+from .security import modify_limiter, run_limiter, upload_limiter
 from .store import SupabaseStore
 
 app = FastAPI(title="SefaStack API", version="1.0.0")
@@ -26,6 +28,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Stock MQL5 include files served for download (the canonical copies in mql5/).
+_MQL5_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "mql5"))
+_MQL5_FILES = frozenset({"TradeLogger.mqh", "TradeFilter.mqh"})
 
 
 def get_store() -> SupabaseStore:
@@ -72,6 +78,7 @@ def _run_out(row: dict) -> RunOut:
         locked=row.get("locked", False),
         contaminated=row.get("contaminated", False),
         error=row.get("error"),
+        notes=row.get("notes"),
         created_at=str(row.get("created_at", "")),
     )
 
@@ -79,6 +86,17 @@ def _run_out(row: dict) -> RunOut:
 @app.get("/health", response_model=HealthOut)
 async def health() -> HealthOut:
     return HealthOut()
+
+
+@app.get("/api/mql5/{filename}")
+async def download_mql5(filename: str) -> FileResponse:
+    """Download a stock MQL5 include (TradeLogger.mqh / TradeFilter.mqh)."""
+    if filename not in _MQL5_FILES:
+        raise HTTPException(404, "File not found.")
+    path = os.path.join(_MQL5_DIR, filename)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "File not found.")
+    return FileResponse(path, media_type="text/plain", filename=filename)
 
 
 @app.post("/api/projects", response_model=ProjectOut)
@@ -158,6 +176,7 @@ async def upload_dataset(
     timeframe: str,
     file: UploadFile = File(...),
     description: Optional[str] = None,
+    filename: Optional[str] = None,
     user: dict = Depends(get_current_user),
     store: SupabaseStore = Depends(get_store),
 ) -> DatasetOut:
@@ -186,7 +205,7 @@ async def upload_dataset(
                 "id": dataset_id,
                 "project_id": project_id,
                 "user_id": user["id"],
-                "filename": file.filename or "upload.csv",
+                "filename": filename or file.filename or "upload.csv",
                 **( {"description": description} if description else {} ),
                 "storage_path": storage_path,
                 "status": "failed",
@@ -321,8 +340,45 @@ async def run_download(run_id: str, user: dict = Depends(get_current_user), stor
         raise HTTPException(409, "Model not ready.")
     ttl = settings.download_link_ttl
     urls = {}
-    for key in ("model_path", "metadata_path", "config_path"):
+    names = {}
+    for key in ("model_path", "tree_path", "config_path", "metadata_path"):
         p = row.get(key)
         if p:
-            urls[key.replace("_path", "")] = await store.signed_url(settings.models_bucket, p, ttl)
-    return {"urls": urls, "expires_in": ttl, "verdict": row.get("verdict")}
+            short = key.replace("_path", "")
+            urls[short] = await store.signed_url(settings.models_bucket, p, ttl)
+            names[short] = p.rsplit("/", 1)[-1]
+    return {"urls": urls, "names": names, "expires_in": ttl, "verdict": row.get("verdict")}
+
+
+@app.post("/api/runs/{run_id}/modify-ea", response_model=EaModifyResponse)
+async def auto_wire_ea(
+    run_id: str,
+    body: EaModifyRequest,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> EaModifyResponse:
+    """Rewrite a user's EA source to include the Sefa filter (via sefaAI)."""
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if not modify_limiter.allow(user["id"]):
+        raise HTTPException(429, "EA modification rate limit reached. Try again later.")
+
+    result = await modify_ea(
+        body.source,
+        {"timeframe": row.get("timeframe"), "verdict": row.get("verdict")},
+    )
+    return EaModifyResponse(**result)
+
+
+@app.post("/api/wire-logger", response_model=EaModifyResponse)
+async def wire_logger(
+    body: EaModifyRequest,
+    user: dict = Depends(get_current_user),
+) -> EaModifyResponse:
+    """Rewrite a user's EA source to include the Sefa trade logger (via sefaAI)."""
+    if not modify_limiter.allow(user["id"]):
+        raise HTTPException(429, "EA modification rate limit reached. Try again later.")
+
+    result = await modify_ea_logger(body.source)
+    return EaModifyResponse(**result)

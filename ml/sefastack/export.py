@@ -158,6 +158,58 @@ def _timeframe_mql(timeframe: Optional[str]) -> str:
     return TIMEFRAME_MAP.get(str(timeframe).upper(), "PERIOD_CURRENT")
 
 
+def dump_trees(model: object, out_path: str) -> str:
+    """Export the LightGBM tree ensemble to plain text for native MQL5 evaluation."""
+    NL = chr(10)
+    booster = model.booster_
+    dump = booster.dump_model()
+
+    nodes = []  # (feature, threshold, left, right, value); feature == -1 => leaf
+    roots = []
+    for tree in dump["tree_info"]:
+        roots.append(len(nodes))
+        structure = tree["tree_structure"]
+
+        def flatten(node):
+            idx = len(nodes)
+            nodes.append(None)
+            if "leaf_value" in node:
+                nodes[idx] = (-1, 0.0, 0, 0, node["leaf_value"])
+                return idx
+            feat = node["split_feature"]
+            thr = node["threshold"]
+            decision = node.get("decision_type", "no_greater")
+            left = flatten(node["left_child"])
+            right = flatten(node["right_child"])
+            if decision not in ("no_greater", "<="):
+                left, right = right, left
+            nodes[idx] = (feat, thr, left, right, 0.0)
+            return idx
+
+        flatten(structure)
+
+    with open(out_path, "w", newline=chr(10)) as f:
+        f.write(str(len(roots)) + NL)
+        f.write(str(len(nodes)) + NL)
+        for r in roots:
+            f.write(str(r) + NL)
+        for (feat, thr, left, right, val) in nodes:
+            f.write(str(feat) + NL)
+            f.write("{:.17f}".format(thr) + NL)
+            f.write(str(left) + NL)
+            f.write(str(right) + NL)
+            f.write("{:.17f}".format(val) + NL)
+    return out_path
+
+
+def tree_filename(symbol: Optional[str], timeframe: Optional[str]) -> str:
+    """Unique per-run tree file name: <symbol>_<timeframe>_sefastack_model.txt."""
+    bad = frozenset(chr(c) for c in (34, 42, 47, 58, 60, 62, 92, 124, 63, 32, 9, 10, 13))
+    sym = "".join(ch for ch in (symbol or "").strip() if ch not in bad) or "UNKNOWN"
+    tf = "".join(ch for ch in (timeframe or "").strip() if ch not in bad) or "CURRENT"
+    return f"{sym}_{tf}_sefastack_model.txt"
+
+
 def generate_trade_filter_config(
     features: List[str],
     threshold: float,
@@ -170,17 +222,6 @@ def generate_trade_filter_config(
     """Generate TradeFilterConfig.mqh from the exported model."""
     mapping = slot_mapping(features)
     dir_index = features.index("direction")
-    inputs = io["inputs"]
-    outputs = io["outputs"]
-    input_name = inputs[0]["name"]
-    prob_name = ""
-    label_name = ""
-    for o in outputs:
-        shape = o["shape"]
-        if len(shape) == 2 and shape[-1] == 2:
-            prob_name = o["name"]
-        else:
-            label_name = o["name"]
 
     map_parts = ", ".join(str(i) for i in mapping)
     feat_parts = ", ".join('"' + f + '"' for f in features)
@@ -191,19 +232,13 @@ def generate_trade_filter_config(
 #ifndef SEFASTACK_TRADEFILTERCONFIG_MQH
 #define SEFASTACK_TRADEFILTERCONFIG_MQH
 
-#define TF_MODEL_FILENAME    "model.onnx"
-#define TF_SYMBOL            "{symbol or ""}"
-#define TF_TIMEFRAME         {_timeframe_mql(timeframe)}
-#define TF_FEATURE_VERSION   "{C.FEATURE_VERSION}"
-#define TF_THRESHOLD         {threshold:.9f}
-#define TF_N_INPUT           {len(features)}
-#define TF_DIR_INDEX         {dir_index}
-#define TF_WIN_INDEX         1
-
-// ONNX tensor names (from the exported graph)
-#define TF_INPUT_NAME        "{input_name}"
-#define TF_LABEL_OUTPUT      "{label_name}"
-#define TF_PROB_OUTPUT       "{prob_name}"
+#define TF_TREE_FILE          "{tree_filename(symbol, timeframe)}"
+#define TF_SYMBOL             "{symbol or ""}"
+#define TF_TIMEFRAME          {_timeframe_mql(timeframe)}
+#define TF_FEATURE_VERSION    "{C.FEATURE_VERSION}"
+#define TF_THRESHOLD          {threshold:.9f}
+#define TF_N_INPUT            {len(features)}
+#define TF_DIR_INDEX          {dir_index}
 
 // Model feature order (input vector), direction first.
 static const string TF_FEATURES[{len(features)}] = {{ {feat_parts} }};
@@ -290,6 +325,8 @@ def export(
     with open(os.path.join(out_dir, "TradeFilterConfig.mqh"), "w", encoding="utf-8") as f:
         f.write(mqh)
 
+    tree_path = dump_trees(model, os.path.join(out_dir, tree_filename(symbol, timeframe)))
+
     return {
         "parity_ok": True,
         "max_abs_diff": max_diff,
@@ -298,6 +335,7 @@ def export(
             "model": final_path,
             "metadata": os.path.join(out_dir, "metadata.json"),
             "config": os.path.join(out_dir, "TradeFilterConfig.mqh"),
+            "trees": tree_path,
         },
         "io": io,
     }

@@ -1,43 +1,62 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, API_URL } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 
 interface DownloadResponse {
   urls: Record<string, string>;
+  names: Record<string, string>;
   expires_in: number;
   verdict: string;
+}
+
+interface ModifyResult {
+  ok: boolean;
+  code?: string;
+  summary?: string;
+  warnings?: string[];
+  reason?: string;
 }
 
 const WIRING_CODE = `// 1) Include the filter at the top of your EA:
 #include <TradeFilter.mqh>
 
-// 2) Initialise it in OnInit():
+// 2) Add an input to toggle it (near your other inputs):
+input bool InpUseSefaFilter = true;  // SefaStack take/skip filter
+
+// 3) Initialise it in OnInit() (only when enabled):
 int OnInit()
   {
    ...
-   if(!TF_Init(_Symbol, _Period)) return INIT_FAILED;  // blocks entries on failure
+   if(InpUseSefaFilter && !TF_Init(_Symbol, _Period)) return INIT_FAILED;  // blocks entries on failure
    return INIT_SUCCEEDED;
   }
 
-// 3) Gate each new entry with TF_Allow(direction). Replace the placeholder
+// 4) Gate each new entry with TF_Allow(direction). Replace the placeholder
 //    names with YOUR EA's own signal and open functions:
 void OnNewBar()
   {
    ...
-   if(YOUR_LONG_SIGNAL  && TF_Allow(1))  YOUR_OPEN_LONG();
-   if(YOUR_SHORT_SIGNAL && TF_Allow(-1)) YOUR_OPEN_SHORT();
+   if(YOUR_LONG_SIGNAL  && (!InpUseSefaFilter || TF_Allow(1)))  YOUR_OPEN_LONG();
+   if(YOUR_SHORT_SIGNAL && (!InpUseSefaFilter || TF_Allow(-1))) YOUR_OPEN_SHORT();
    ...
   }
 
-// 4) Release it in OnDeinit():
-void OnDeinit(const int reason) { TF_Deinit(); }`;
+// 5) Release it in OnDeinit():
+void OnDeinit(const int reason) { if(InpUseSefaFilter) TF_Deinit(); }`;
+
+const FILE_DESC: Record<string, string> = {
+  model: "Python parity check",
+  tree: "the filter MT5 loads",
+  config: "generated per model",
+  metadata: "model metadata",
+};
 
 const STEPS = [
   "Download the files",
-  "Install the ONNX model",
+  "Install the model file",
   "Install the include files",
   "Wire the filter into your EA",
   "Verify in MetaTrader 5",
@@ -56,6 +75,12 @@ export default function DownloadPage({
   const [step, setStep] = useState(0);
   const [marks, setMarks] = useState<Record<number, "done" | "skipped">>({});
   const [finished, setFinished] = useState(false);
+  const [eaSource, setEaSource] = useState("");
+  const [modifying, setModifying] = useState(false);
+  const [modResult, setModResult] = useState<ModifyResult | null>(null);
+  const [modError, setModError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [fileName, setFileName] = useState("");
 
   useEffect(() => {
     if (!token) return;
@@ -69,6 +94,7 @@ export default function DownloadPage({
   if (!dl) return <p className="text-slate-500">Preparing download&hellip;</p>;
 
   const warn = dl.verdict === "no_edge" || dl.verdict === "inconclusive";
+  const treeName = dl.names?.tree ?? "sefastack_model.txt";
 
   function advance(mark: "done" | "skipped") {
     setMarks((m) => ({ ...m, [step]: mark }));
@@ -84,8 +110,65 @@ export default function DownloadPage({
     return "bg-white text-slate-500 border-slate-300";
   }
 
+  function runModify() {
+    if (!token || !eaSource.trim()) return;
+    setModifying(true);
+    setModError("");
+    setModResult(null);
+    setCopied(false);
+    api<ModifyResult>("/api/runs/" + params.id + "/modify-ea", {
+      method: "POST",
+      token,
+      body: JSON.stringify({ source: eaSource }),
+    })
+      .then((r) => {
+        if (!r.ok) setModError(r.reason || "The model could not modify the EA.");
+        else setModResult(r);
+      })
+      .catch((e) => setModError((e as Error).message))
+      .finally(() => setModifying(false));
+  }
+
+  async function copyCode() {
+    if (!modResult?.code) return;
+    try {
+      await navigator.clipboard.writeText(modResult.code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard may be unavailable (e.g. non-secure context)
+    }
+  }
+
+  function downloadCode() {
+    if (!modResult?.code) return;
+    const blob = new Blob([modResult.code], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "ea_with_sefa_filter.mq5";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleFile(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      if (text) {
+        setEaSource(text);
+        setFileName(f.name);
+      }
+    };
+    reader.onerror = () => setFileName("");
+    reader.readAsText(f);
+  }
+
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="space-y-6">
       <Link
         href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}
         className="text-sm text-brand-600 hover:underline"
@@ -144,8 +227,10 @@ export default function DownloadPage({
             {step === 0 && (
               <div>
                 <p className="text-sm text-slate-600">
-                  Download the three artifacts. You&apos;ll also need <code>TradeFilter.mqh</code> and{" "}
-                  <code>TradeLogger.mqh</code> (v4) from the repo&apos;s <code>mql5/</code> folder.
+                  Download the artifacts. <code>{treeName}</code> is the filter that MT5 loads;
+                  <code>model.onnx</code> is only for a Python-side parity check. You&apos;ll also need{" "}
+                  <code>TradeFilter.mqh</code> and <code>TradeLogger.mqh</code> (v4) from the repo&apos;s{" "}
+                  <code>mql5/</code> folder.
                 </p>
                 <ul className="mt-3 space-y-2">
                   {Object.entries(dl.urls).map(([k, url]) => (
@@ -156,7 +241,8 @@ export default function DownloadPage({
                         rel="noreferrer"
                         className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
                       >
-                        Download {k}
+                        Download {dl.names?.[k] ?? k}
+                        {FILE_DESC[k] ? " (" + FILE_DESC[k] + ")" : ""}
                       </a>
                     </li>
                   ))}
@@ -170,7 +256,7 @@ export default function DownloadPage({
             {step === 1 && (
               <div className="space-y-3 text-sm text-slate-700">
                 <p>
-                  Copy <code>model.onnx</code> into the terminal&apos;s <strong>Common &rarr; Files</strong>{" "}
+                  Copy <code>{treeName}</code> into the terminal&apos;s <strong>Common &rarr; Files</strong>{" "}
                   folder so it works both live and in the Strategy Tester.
                 </p>
                 <ol className="list-decimal space-y-1 pl-5">
@@ -179,7 +265,8 @@ export default function DownloadPage({
                     Go up to the <strong>Common</strong> folder, then into <strong>Files</strong>.
                   </li>
                   <li>
-                    Paste <code>model.onnx</code> there.
+                    Paste <code>{treeName}</code> there &mdash; this is the file{" "}
+                    <code>TradeFilter.mqh</code> loads at init.
                   </li>
                 </ol>
               </div>
@@ -188,17 +275,28 @@ export default function DownloadPage({
             {step === 2 && (
               <div className="space-y-3 text-sm text-slate-700">
                 <p>
-                  Copy these into <strong>MQL5 &rarr; Include</strong>:
+                  Download these and copy them into <strong>MQL5 &rarr; Include</strong>:
                 </p>
-                <ul className="list-disc space-y-1 pl-5">
+                <ul className="space-y-2">
                   <li>
-                    <code>TradeFilter.mqh</code> (from the repo&apos;s <code>mql5/</code> folder)
+                    <a
+                      href={API_URL + "/api/mql5/TradeFilter.mqh"}
+                      className="inline-flex items-center rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
+                    >
+                      Download TradeFilter.mqh
+                    </a>
                   </li>
                   <li>
-                    <code>TradeLogger.mqh</code> (from the repo&apos;s <code>mql5/</code> folder)
+                    <a
+                      href={API_URL + "/api/mql5/TradeLogger.mqh"}
+                      className="inline-flex items-center rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
+                    >
+                      Download TradeLogger.mqh
+                    </a>
                   </li>
                   <li>
-                    <code>TradeFilterConfig.mqh</code> (the downloaded one &mdash; generated per model)
+                    <code>TradeFilterConfig.mqh</code> &mdash; the generated one you downloaded in the
+                    first step.
                   </li>
                 </ul>
                 <p className="text-xs text-slate-500">
@@ -209,10 +307,92 @@ export default function DownloadPage({
 
             {step === 3 && (
               <div className="space-y-3 text-sm text-slate-700">
-                <p>Wire the filter into your EA so it gates new entries only (never exits or stops):</p>
-                <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
-                  {WIRING_CODE}
-                </pre>
+                <p>
+                  Paste your Expert Advisor&apos;s <code>.mq5</code> source below and SefaStack will
+                  wire the filter in for you (via sefaAI). Review the output, replace your
+                  EA file with it, then recompile. The filter only gates new entries &mdash; it never
+                  touches exits or stops.
+                </p>
+                <p className="text-xs text-slate-400">
+                  Your EA source is sent to sefaAI for this step &mdash; don&apos;t paste code you must
+                  keep private.
+                </p>
+
+                <textarea
+                  value={eaSource}
+                  onChange={(e) => setEaSource(e.target.value)}
+                  spellCheck={false}
+                  placeholder={"// paste your full .mq5 Expert Advisor source here..."}
+                  className="h-64 w-full rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white">
+                    <input type="file" accept=".mq5" className="hidden" onChange={handleFile} />
+                    Or upload an .mq5 file
+                  </label>
+                  {fileName && <span className="text-xs text-slate-400">{fileName}</span>}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={runModify}
+                    disabled={modifying || !eaSource.trim()}
+                    className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {modifying ? "Modifying your EA…" : "Wire the filter into my EA"}
+                  </button>
+                  {modifying && (
+                    <span className="text-xs text-slate-400">Calling sefaAI, this can take ~30s…</span>
+                  )}
+                </div>
+
+                {modError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                    <strong>Couldn&apos;t modify your EA:</strong> {modError}
+                  </div>
+                )}
+
+                {modResult && (
+                  <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
+                    {modResult.summary && (
+                      <p className="text-xs text-slate-600">
+                        <strong>What changed:</strong> {modResult.summary}
+                      </p>
+                    )}
+                    {modResult.warnings && modResult.warnings.length > 0 && (
+                      <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700">
+                        {modResult.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+                      {modResult.code}
+                    </pre>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={copyCode}
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white"
+                      >
+                        {copied ? "Copied ✓" : "Copy code"}
+                      </button>
+                      <button
+                        onClick={downloadCode}
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white"
+                      >
+                        Download .mq5
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <details className="text-xs text-slate-400">
+                  <summary className="cursor-pointer">Prefer to wire it by hand? Show the reference.</summary>
+                  <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+                    {WIRING_CODE}
+                  </pre>
+                </details>
               </div>
             )}
 

@@ -7,7 +7,7 @@ that produced the training CSV.
 | File | Purpose |
 |------|---------|
 | TradeLogger.mqh | v4 logger: logs entry features + outcome + exit_time. |
-| TradeFilter.mqh | Live ONNX filter: TF_Init / TF_Allow / TF_Deinit. |
+| TradeFilter.mqh | Live native tree filter (no ONNX): TF_Init / TF_Allow / TF_Deinit. |
 | TradeFilterConfig.mqh | Generated per model (feature order, threshold, symbol, timeframe). |
 
 ## 1. Export the model
@@ -18,18 +18,22 @@ From the repo root (see ml/README.md), run:
 .venv/Scripts/python -m sefastack run --csv sample_v4.csv --out run1 --timeframe H1
 ```
 
-This writes run1/model.onnx, run1/metadata.json and
-run1/TradeFilterConfig.mqh (only after ONNX parity passes).
+This writes run1/model.onnx (Python parity check), run1/<symbol>_<timeframe>_sefastack_model.txt
+(the tree file MT5 loads; e.g. EURUSD_H1_sefastack_model.txt), run1/metadata.json
+and run1/TradeFilterConfig.mqh (all written only after the ONNX parity check passes).
+The tree file name is unique per symbol+timeframe, and TradeFilterConfig.mqh
+defines TF_TREE_FILE with that exact name.
 
 ## 2. Install into MetaTrader 5
 
 - Copy TradeLogger.mqh and TradeFilter.mqh into
   `<data folder>/MQL5/Include/`.
 - Copy the generated TradeFilterConfig.mqh into the same Include folder.
-- Copy model.onnx into `<common data folder>/Files/` (open a chart and press
-  Ctrl+Shift+D, or use File > Open Data Folder and go to the common folder).
-  The filter loads it from Common\Files so it works live and in the Strategy
-  Tester.
+- Copy the generated <symbol>_<timeframe>_sefastack_model.txt (the exact name
+  is in TradeFilterConfig.mqh as TF_TREE_FILE) into `<common data folder>/Files/`
+  (open a chart and press Ctrl+Shift+D, or use File > Open Data Folder and go to
+  the common folder). The filter loads it from Common\Files so it works live and
+  in the Strategy Tester.
 
 ## 3. Wire the logger into your EA (once, for backtesting)
 
@@ -92,8 +96,9 @@ must be verified by hand:
    - For a handful of trades, log the raw 18 logger features and the filter's
      score (see TF_Score).
    - Recompute the model input in Python with the same direction + features and
-     run it through onnxruntime; the win probability must match the filter's
-     score within a stated tolerance (expect < 1e-4; exact float rounding).
+     run it through LightGBM (or onnxruntime); the win probability must match
+     the filter's native-tree score within a stated tolerance (expect < 1e-4;
+     exact float rounding).
 
 A small helper: print the feature vector from TF_Score by uncommenting a
 PrintFormat of the input[] array, then compare with the CSV row for the same
@@ -106,6 +111,10 @@ entry time.
 - On any error the filter blocks entries by default. Pass
   `allowUnfilteredOnError=true` to TF_Init only if you accept unfiltered
   trading during a filter failure.
-- The ONNX output array is read flattened in graph order (label, then the two
-  class probabilities). This matches the MQL5 ONNX runtime's behaviour but must
-  be confirmed by the parity test above.
+- MT5's ONNX runtime does not support the LightGBM tree-ensemble op set, so the
+  filter evaluates the exported trees natively in MQL5 (a
+  <symbol>_<timeframe>_sefastack_model.txt file) instead of loading an ONNX graph.
+  The tree file is one value per line:
+  num_trees, num_nodes, each tree's root index, then per node
+  (feature, threshold, left, right, value); feature = -1 marks a leaf whose
+  value is the leaf score.

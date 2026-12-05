@@ -26,5 +26,11 @@ class Settings(BaseSettings):
     upload_rate_per_minute: int = 5
     run_rate_per_minute: int = 5
 
+    # sefaAI (LLM backend, server-side only) for auto-wiring the filter into a user's EA.
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
+    modify_rate_per_hour: int = 10
+
 
 settings = Settings()

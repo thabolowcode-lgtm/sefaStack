@@ -6,7 +6,7 @@ export default function Home() {
       <h1 className="text-4xl font-bold text-brand-700">SefaStack</h1>
       <p className="mt-4 text-lg text-slate-600">
         Train a win/loss filter for your MetaTrader 5 Expert Advisor from its own
-        backtest, then export an ONNX model that runs locally inside MT5.
+        backtest, then export a model that runs natively inside MT5.
       </p>
       <p className="mt-2 text-sm text-slate-500">
         SefaStack only decides whether to take or skip each signal. Your EA keeps

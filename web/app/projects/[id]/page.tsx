@@ -10,6 +10,7 @@ import StatusBadge from "@/components/StatusBadge";
 import Modal from "@/components/Modal";
 import ProjectForm, { type ProjectFormValues } from "@/components/ProjectForm";
 import RunLogModal from "@/components/RunLogModal";
+import UploadCsvModal from "@/components/UploadCsvModal";
 import type { Project, Run } from "@/lib/types";
 
 interface Dataset {
@@ -35,6 +36,7 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [logRun, setLogRun] = useState<Run | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -134,12 +136,12 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
             >
               Edit
             </button>
-            <Link
-              href={"/projects/" + project.id + "/upload"}
+            <button
+              onClick={() => setUploading(true)}
               className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
             >
               Upload logger CSV
-            </Link>
+            </button>
             <Link
               href={"/projects/" + project.id + "/experiments"}
               className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50"
@@ -287,6 +289,13 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
       </Modal>
 
       <RunLogModal run={logRun} onClose={() => setLogRun(null)} />
+
+      <UploadCsvModal
+        open={uploading}
+        onClose={() => setUploading(false)}
+        projectId={project.id}
+        onUploaded={load}
+      />
     </div>
   );
 }

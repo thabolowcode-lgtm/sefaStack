@@ -15,8 +15,8 @@ class FakeStore:
         self.runs = []
         self.datasets = []
 
-    async def create_project(self, user_id, name, symbol, timeframe):
-        row = {"id": "p1", "user_id": user_id, "name": name, "symbol": symbol, "timeframe": timeframe, "created_at": "now"}
+    async def create_project(self, user_id, name, symbol, timeframe, description=None):
+        row = {"id": "p1", "user_id": user_id, "name": name, "symbol": symbol, "timeframe": timeframe, "description": description, "created_at": "now"}
         self.projects.append(row)
         return row
 
@@ -92,3 +92,17 @@ def test_create_project():
     r = client.post("/api/projects", json={"name": "EURUSD H1", "symbol": "EURUSD", "timeframe": "H1"})
     assert r.status_code == 200
     assert r.json()["symbol"] == "EURUSD"
+
+
+def test_download_mql5_trade_logger():
+    client = TestClient(app)
+    r = client.get("/api/mql5/TradeLogger.mqh")
+    assert r.status_code == 200
+    assert "TradeLogger" in r.text
+    assert "TL_Export" in r.text
+
+
+def test_download_mql5_rejects_unknown():
+    client = TestClient(app)
+    r = client.get("/api/mql5/Evil.mqh")
+    assert r.status_code == 404

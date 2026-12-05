@@ -3,8 +3,8 @@
 SefaStack is a lean platform that trains a **trade filter** for MetaTrader 5
 Expert Advisors. A trader backtests their EA with our logger, uploads the CSV,
 and the platform trains a model that decides whether to **take or skip** each
-signal. It reports honestly on unseen trades and exports an ONNX file that runs
-locally inside MT5.
+signal. It reports honestly on unseen trades and exports a model that MT5
+evaluates natively (a plain-text tree file — no ONNX runtime).
 
 Your EA keeps deciding direction, entry, stop and exit. The filter only votes on
 whether a new entry should proceed.
@@ -56,10 +56,11 @@ once on a locked final test.
 ## Verified in this build
 
 - 40 `ml/` tests pass: validation (row-level errors), leakage (split order,
-  overlap removal, excluded columns), ONNX parity, and the "random labels do not
-  routinely report Pass" acceptance test.
+  overlap removal, excluded columns), model parity (LightGBM -> ONNX -> native
+  trees), and the "random labels do not routinely report Pass" acceptance test.
 - 4 `api/` smoke tests pass (health, validate, project create).
-- End-to-end sample run: verdict Pass, ONNX parity max abs diff 5.96e-08.
+- End-to-end sample run: verdict Pass; ONNX parity max abs diff 5.96e-08, native
+  tree traversal diff 0.0.
 
 ## Not verifiable here (needs MetaTrader 5)
 

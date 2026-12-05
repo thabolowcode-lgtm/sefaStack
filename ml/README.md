@@ -2,7 +2,9 @@
 
 This package is the heart of SefaStack V1. It validates a v4 logger CSV, splits
 it without leakage, trains a LightGBM win/loss filter with walk-forward grid
-search, reports honestly, and exports an ONNX model verified against LightGBM.
+search, reports honestly, and exports a model verified against LightGBM (ONNX
+for a Python parity check, plus a plain-text tree file that MT5 evaluates
+natively).
 
 It runs standalone from the command line - no web app, database or worker is
 needed. The web worker calls the exact same `run_pipeline()` function.
@@ -31,8 +33,10 @@ sefastack run --csv sample_v4.csv --out run1 --timeframe H1
 ```
 
 `run1/report.json` holds the report; `run1/model.onnx`,
-`run1/metadata.json` and `run1/TradeFilterConfig.mqh` are the download
-artifacts (written only after ONNX parity passes).
+`run1/<symbol>_<timeframe>_sefastack_model.txt` (the tree file MT5 loads, e.g.
+`run1/EURUSD_H1_sefastack_model.txt`), `run1/metadata.json` and
+`run1/TradeFilterConfig.mqh` are the download artifacts (written only after the
+ONNX parity check passes). The tree file name is unique per symbol+timeframe.
 
 ## Feature groups
 
@@ -74,8 +78,8 @@ sefastack experiment --csv sample_v4.csv --groups momentum,volatility --ablation
 ```
 
 The suite covers validation, leakage (split order, overlap removal, excluded
-columns), ONNX parity, and the "random labels do not routinely pass" acceptance
-test.
+columns), model parity (LightGBM -> ONNX -> native trees), and the "random
+labels do not routinely pass" acceptance test.
 
 ## Notes and limitations
 

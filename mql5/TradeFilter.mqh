@@ -21,8 +21,12 @@
 #include <TradeLogger.mqh>
 #include <TradeFilterConfig.mqh>
 
-// Tree model file (Common Files folder).
+// Tree model file (Common Files folder). The generated TradeFilterConfig.mqh
+// defines TF_TREE_FILE with a unique per-run name (<symbol>_<timeframe>_...);
+// the value here is only a fallback for hand-written configs.
+#ifndef TF_TREE_FILE
 #define TF_TREE_FILE "sefastack_model.txt"
+#endif
 
 struct TF_Node
   {
@@ -61,8 +65,8 @@ bool TF_LoadModel(const string filename)
    if(h == INVALID_HANDLE)
       return false;
 
-   int nTrees = (int)FileReadNumber(h);
-   int nNodes = (int)FileReadNumber(h);
+   int nTrees = (int)StringToInteger(FileReadString(h));
+   int nNodes = (int)StringToInteger(FileReadString(h));
    if(nTrees <= 0 || nNodes <= 0 || nTrees > 10000 || nNodes > 200000)
      {
       FileClose(h);
@@ -71,16 +75,16 @@ bool TF_LoadModel(const string filename)
 
    ArrayResize(tf_roots, nTrees);
    for(int i = 0; i < nTrees; i++)
-      tf_roots[i] = (int)FileReadNumber(h);
+      tf_roots[i] = (int)StringToInteger(FileReadString(h));
 
    ArrayResize(tf_nodes, nNodes);
    for(int i = 0; i < nNodes; i++)
      {
-      tf_nodes[i].feature   = (int)FileReadNumber(h);
-      tf_nodes[i].threshold = FileReadNumber(h);
-      tf_nodes[i].left      = (int)FileReadNumber(h);
-      tf_nodes[i].right     = (int)FileReadNumber(h);
-      tf_nodes[i].value     = FileReadNumber(h);
+      tf_nodes[i].feature   = (int)StringToInteger(FileReadString(h));
+      tf_nodes[i].threshold = StringToDouble(FileReadString(h));
+      tf_nodes[i].left      = (int)StringToInteger(FileReadString(h));
+      tf_nodes[i].right     = (int)StringToInteger(FileReadString(h));
+      tf_nodes[i].value     = StringToDouble(FileReadString(h));
      }
 
    FileClose(h);

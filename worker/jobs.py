@@ -45,7 +45,7 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
 
     export = result["export"]
     if not export.get("parity_ok"):
-        await store.update_run(run_id, {"status": "failed", "error": "ONNX parity failed; download blocked"})
+        await store.update_run(run_id, {"status": "failed", "error": "model parity check failed; download blocked"})
         return
 
     report = result["report"]
@@ -54,8 +54,10 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
     threshold = selected["model"]["threshold"]
 
     base = f"{run_row['user_id']}/{run_id}"
+    tree_name = os.path.basename(export["paths"]["trees"])
     for local_name, mime in (
         ("model.onnx", "application/octet-stream"),
+        (tree_name, "text/plain"),
         ("metadata.json", "application/json"),
         ("TradeFilterConfig.mqh", "text/plain"),
     ):
@@ -85,6 +87,7 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
             "run_id": run_id,
             "user_id": run_row["user_id"],
             "model_path": f"{base}/model.onnx",
+            "tree_path": f"{base}/{tree_name}",
             "metadata": json.loads((workdir / "out" / "metadata.json").read_text()),
             "threshold": threshold,
             "verdict": verdict,
@@ -104,6 +107,7 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
             "model_path": f"{base}/model.onnx",
             "metadata_path": f"{base}/metadata.json",
             "config_path": f"{base}/TradeFilterConfig.mqh",
+            "tree_path": f"{base}/{tree_name}",
             "completed_at": "now()",
         },
     )
