@@ -1,0 +1,85 @@
+"""Pydantic request/response models."""
+
+from __future__ import annotations
+
+from typing import List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    symbol: str = Field(min_length=1, max_length=20)
+    timeframe: str = Field(min_length=1, max_length=8)
+
+
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    symbol: Optional[str] = Field(default=None, min_length=1, max_length=20)
+    timeframe: Optional[str] = Field(default=None, min_length=1, max_length=8)
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    description: Optional[str] = None
+    symbol: str
+    timeframe: str
+    created_at: str
+
+
+class RunCreate(BaseModel):
+    seed: int = 0
+    groups: List[str] = Field(default_factory=list)
+    timeframe: Optional[str] = None
+    dataset_id: Optional[str] = None
+
+
+class IssueOut(BaseModel):
+    row: Optional[int] = None
+    message: str
+    field: Optional[str] = None
+
+
+class ValidationOut(BaseModel):
+    ok: bool
+    errors: List[IssueOut] = Field(default_factory=list)
+    warnings: List[IssueOut] = Field(default_factory=list)
+    symbol: Optional[str] = None
+    n_trades: int = 0
+
+
+class DatasetOut(BaseModel):
+    id: str
+    filename: str
+    description: Optional[str] = None
+    status: str
+    symbol: Optional[str] = None
+    n_trades: Optional[int] = None
+    validation: Optional[ValidationOut] = None
+    created_at: str
+
+
+class RunOut(BaseModel):
+    id: str
+    project_id: str
+    dataset_id: str
+    status: str
+    seed: int
+    groups: List[str]
+    threshold: Optional[float] = None
+    verdict: Optional[str] = None
+    expectancy: Optional[float] = None
+    net_profit: Optional[float] = None
+    n_kept: Optional[int] = None
+    locked: bool = False
+    contaminated: bool = False
+    error: Optional[str] = None
+    created_at: str
+
+
+class HealthOut(BaseModel):
+    status: str = "ok"
+    version: str = "1.0.0"

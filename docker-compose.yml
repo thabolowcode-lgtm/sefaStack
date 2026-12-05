@@ -1,0 +1,23 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file:
+      - api/.env
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "worker/worker.py"]
+    env_file:
+      - api/.env
+    depends_on:
+      - redis
+    restart: unless-stopped

@@ -1,0 +1,205 @@
+//+------------------------------------------------------------------+
+//| TradeFilter.mqh - SefaStack native tree filter (no ONNX)         |
+//|                                                                  |
+//| Evaluates the trained LightGBM tree ensemble directly in MQL5.   |
+//| Reuses TradeLogger.mqh's TL_Features() so training and live      |
+//| features are IDENTICAL.                                          |
+//|                                                                  |
+//| Usage in an EA:                                                  |
+//|   #include <TradeFilter.mqh>                                     |
+//|   OnInit(): TF_Init(_Symbol, _Period) must return true.          |
+//|   Before sending an entry: if(!TF_Allow(dir)) skip the signal.   |
+//|   OnDeinit(): TF_Deinit().                                       |
+//|                                                                  |
+//| The filter only gates NEW entries. Never use it for exits,       |
+//| stops or closes. On any error it blocks entries by default.      |
+//+------------------------------------------------------------------+
+#ifndef SEFASTACK_TRADEFILTER_MQH
+#define SEFASTACK_TRADEFILTER_MQH
+
+#property strict
+#include <TradeLogger.mqh>
+#include <TradeFilterConfig.mqh>
+
+// Tree model file (Common Files folder).
+#define TF_TREE_FILE "sefastack_model.txt"
+
+struct TF_Node
+  {
+   int    feature;     // split feature index, or -1 for a leaf
+   double threshold;   // split threshold (go left if value <= threshold)
+   int    left;        // left child node index
+   int    right;       // right child node index
+   double value;       // leaf value (raw score)
+  };
+
+TF_Node tf_nodes[];
+int      tf_roots[];
+int      tf_nTrees = 0;
+bool     tf_loaded = false;
+bool     tf_allow_unfiltered = false;
+bool     tf_log = true;
+
+// Accept the model symbol, or the model symbol plus a broker suffix
+// (e.g. EURUSDm for a model trained on EURUSD). Broker suffixes like "m",
+// "a", ".m", "-m" are price-neutral: they change contract specs, not the
+// price series the features are computed from.
+bool TF_SymbolMatch(const string chartSymbol)
+  {
+   if(chartSymbol == TF_SYMBOL)
+      return true;
+   int n = StringLen(TF_SYMBOL);
+   if(n <= 0 || StringLen(chartSymbol) <= n)
+      return false;
+   return (StringSubstr(chartSymbol, 0, n) == TF_SYMBOL);
+  }
+
+// Load the tree ensemble from the Common Files folder.
+bool TF_LoadModel(const string filename)
+  {
+   int h = FileOpen(filename, FILE_READ | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE)
+      return false;
+
+   int nTrees = (int)FileReadNumber(h);
+   int nNodes = (int)FileReadNumber(h);
+   if(nTrees <= 0 || nNodes <= 0 || nTrees > 10000 || nNodes > 200000)
+     {
+      FileClose(h);
+      return false;
+     }
+
+   ArrayResize(tf_roots, nTrees);
+   for(int i = 0; i < nTrees; i++)
+      tf_roots[i] = (int)FileReadNumber(h);
+
+   ArrayResize(tf_nodes, nNodes);
+   for(int i = 0; i < nNodes; i++)
+     {
+      tf_nodes[i].feature   = (int)FileReadNumber(h);
+      tf_nodes[i].threshold = FileReadNumber(h);
+      tf_nodes[i].left      = (int)FileReadNumber(h);
+      tf_nodes[i].right     = (int)FileReadNumber(h);
+      tf_nodes[i].value     = FileReadNumber(h);
+     }
+
+   FileClose(h);
+   tf_nTrees = nTrees;
+   return true;
+  }
+
+// Load the model and verify symbol, timeframe and feature version.
+bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnError = false)
+  {
+   tf_allow_unfiltered = allowUnfilteredOnError;
+   tf_loaded = false;
+
+   if(!TF_SymbolMatch(symbol))
+     {
+      PrintFormat("TradeFilter: symbol mismatch (chart %s, model %s). Blocking.", symbol, TF_SYMBOL);
+      return(false);
+     }
+   if(tf != TF_TIMEFRAME)
+     {
+      PrintFormat("TradeFilter: timeframe mismatch (chart %s, model %s). Blocking.",
+                  EnumToString(tf), EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME));
+      return(false);
+     }
+   if(StringFind(TL_FEATURE_VERSION, TF_FEATURE_VERSION) < 0)
+     {
+      PrintFormat("TradeFilter: feature version mismatch (logger %s, model %s). Blocking.",
+                  TL_FEATURE_VERSION, TF_FEATURE_VERSION);
+      return(false);
+     }
+
+   if(!FileIsExist(TF_TREE_FILE, FILE_COMMON))
+     {
+      PrintFormat("TradeFilter: %s not found in Common Files. Blocking.", TF_TREE_FILE);
+      return(false);
+     }
+   if(!TF_LoadModel(TF_TREE_FILE))
+     {
+      PrintFormat("TradeFilter: could not load %s. Blocking.", TF_TREE_FILE);
+      return(false);
+     }
+
+   // Reuse the logger feature function (same handles, same last-closed-bar timing).
+   if(!TL_Init(symbol, tf))
+     {
+      Print("TradeFilter: TL_Init failed. Blocking.");
+      return(false);
+     }
+
+   tf_loaded = true;
+   PrintFormat("TradeFilter: model loaded (%s, %s, threshold %.4f, %d trees).",
+               TF_SYMBOL, EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME), TF_THRESHOLD, tf_nTrees);
+   return(true);
+  }
+
+// Evaluate the tree ensemble and return the win probability, or -1 on error.
+double TF_Score(int direction)
+  {
+   if(!tf_loaded)
+      return(-1.0);
+
+   double f[TL_N];
+   if(!TL_Features(direction, f))
+      return(-1.0);
+
+   // Build the model input vector (direction first, then selected features).
+   double model_input[];
+   ArrayResize(model_input, TF_N_INPUT);
+   ArrayInitialize(model_input, 0.0);
+   model_input[TF_DIR_INDEX] = (double)direction;
+   for(int slot = 0; slot < TL_N; slot++)
+     {
+      int idx = TF_SLOT_TO_INDEX[slot];
+      if(idx >= 0)
+         model_input[idx] = f[slot];
+     }
+
+   // Walk every tree and sum the leaf scores.
+   double score = 0.0;
+   for(int t = 0; t < tf_nTrees; t++)
+     {
+      int node = tf_roots[t];
+      while(tf_nodes[node].feature >= 0)
+        {
+         if(model_input[tf_nodes[node].feature] <= tf_nodes[node].threshold)
+            node = tf_nodes[node].left;
+         else
+            node = tf_nodes[node].right;
+        }
+      score += tf_nodes[node].value;
+     }
+
+   // Logistic sigmoid -> win probability.
+   double winProb = 1.0 / (1.0 + MathExp(-score));
+   return winProb;
+  }
+
+// Decide whether to allow an entry in the given direction.
+// Returns true to allow, false to skip. Never blocks exits/stops.
+bool TF_Allow(int direction)
+  {
+   double score = TF_Score(direction);
+   if(score < 0.0)
+     {
+      if(tf_log)
+         PrintFormat("TradeFilter: score unavailable; %s entries.",
+                     tf_allow_unfiltered ? "allowing (unfiltered opt-in)" : "blocking");
+      return tf_allow_unfiltered;
+     }
+   bool allow = (score >= TF_THRESHOLD);
+   if(tf_log)
+      PrintFormat("TradeFilter: dir=%+d score=%.5f %s", direction, score,
+                  allow ? "ALLOW" : "SKIP");
+   return allow;
+  }
+
+void TF_Deinit()
+  {
+   tf_loaded = false;
+  }
+
+#endif

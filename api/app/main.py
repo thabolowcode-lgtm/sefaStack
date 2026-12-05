@@ -1,0 +1,328 @@
+"""SefaStack API - FastAPI entrypoint."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from typing import List, Optional
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from .auth import get_current_user
+from .config import settings
+from .queue import enqueue_training
+from .schemas import DatasetOut, HealthOut, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, ValidationOut
+from .security import run_limiter, upload_limiter
+from .store import SupabaseStore
+
+app = FastAPI(title="SefaStack API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[os.getenv("WEB_ORIGIN", "http://localhost:3000")],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_store() -> SupabaseStore:
+    return SupabaseStore()
+
+
+def _project_out(row: dict) -> ProjectOut:
+    return ProjectOut(
+        id=row["id"],
+        name=row["name"],
+        description=row.get("description"),
+        symbol=row["symbol"],
+        timeframe=row["timeframe"],
+        created_at=str(row.get("created_at", "")),
+    )
+
+
+def _dataset_out(row: dict) -> DatasetOut:
+    return DatasetOut(
+        id=row["id"],
+        filename=row["filename"],
+        description=row.get("description"),
+        status=row.get("status", "uploaded"),
+        symbol=row.get("symbol"),
+        n_trades=row.get("n_trades"),
+        validation=row.get("validation"),
+        created_at=str(row.get("created_at", "")),
+    )
+
+
+def _run_out(row: dict) -> RunOut:
+    return RunOut(
+        id=row["id"],
+        project_id=row["project_id"],
+        dataset_id=row["dataset_id"],
+        status=row["status"],
+        seed=row.get("seed", 0),
+        groups=row.get("groups", []),
+        threshold=row.get("threshold"),
+        verdict=row.get("verdict"),
+        expectancy=row.get("expectancy"),
+        net_profit=row.get("net_profit"),
+        n_kept=row.get("n_kept"),
+        locked=row.get("locked", False),
+        contaminated=row.get("contaminated", False),
+        error=row.get("error"),
+        created_at=str(row.get("created_at", "")),
+    )
+
+
+@app.get("/health", response_model=HealthOut)
+async def health() -> HealthOut:
+    return HealthOut()
+
+
+@app.post("/api/projects", response_model=ProjectOut)
+async def create_project(
+    body: ProjectCreate,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> ProjectOut:
+    row = await store.create_project(user["id"], body.name, body.symbol, body.timeframe, body.description)
+    return _project_out(row)
+
+
+@app.get("/api/projects", response_model=List[ProjectOut])
+async def list_projects(user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[ProjectOut]:
+    rows = await store.list_projects(user["id"])
+    return [_project_out(r) for r in rows]
+
+
+@app.get("/api/projects/{project_id}", response_model=ProjectOut)
+async def get_project(project_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> ProjectOut:
+    row = await store.get_project(user["id"], project_id)
+    if not row:
+        raise HTTPException(404, "Project not found.")
+    return _project_out(row)
+
+
+@app.patch("/api/projects/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: str,
+    body: ProjectUpdate,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> ProjectOut:
+    row = await store.update_project(user["id"], project_id, body.model_dump(exclude_unset=True))
+    if not row:
+        raise HTTPException(404, "Project not found.")
+    return _project_out(row)
+
+
+@app.delete("/api/projects/{project_id}", status_code=204)
+async def delete_project(project_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> None:
+    await store.delete_project(user["id"], project_id)
+
+
+@app.post("/api/validate", response_model=ValidationOut)
+async def validate_csv(
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+) -> ValidationOut:
+    """Validate an upload without storing it (used by the upload screen)."""
+    if not upload_limiter.allow(user["id"]):
+        raise HTTPException(429, "Upload rate limit exceeded. Try again in a minute.")
+    data = await file.read()
+    if len(data) > settings.max_upload_bytes:
+        return ValidationOut(ok=False, errors=[{"row": None, "message": "File is over the 20 MB limit.", "field": None}])
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = tmp.name
+    try:
+        from sefastack.validation import validate
+
+        vr = validate(tmp_path)
+        return ValidationOut(
+            ok=vr.ok,
+            errors=[{"row": e.row, "message": e.message, "field": e.field} for e in vr.errors],
+            warnings=[{"row": w.row, "message": w.message, "field": w.field} for w in vr.warnings],
+            symbol=vr.symbol,
+            n_trades=vr.n_trades,
+        )
+    finally:
+        os.unlink(tmp_path)
+
+
+@app.post("/api/projects/{project_id}/datasets", response_model=DatasetOut)
+async def upload_dataset(
+    project_id: str,
+    timeframe: str,
+    file: UploadFile = File(...),
+    description: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> DatasetOut:
+    if not upload_limiter.allow(user["id"]):
+        raise HTTPException(429, "Upload rate limit exceeded.")
+    data = await file.read()
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "File over the 20 MB limit.")
+
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = tmp.name
+    try:
+        from sefastack.validation import validate
+
+        vr = validate(tmp_path)
+    finally:
+        os.unlink(tmp_path)
+
+    dataset_id = str(uuid4())
+    storage_path = f"{user['id']}/{project_id}/{dataset_id}.csv"
+
+    if not vr.ok:
+        row = await store.create_dataset(
+            {
+                "id": dataset_id,
+                "project_id": project_id,
+                "user_id": user["id"],
+                "filename": file.filename or "upload.csv",
+                **( {"description": description} if description else {} ),
+                "storage_path": storage_path,
+                "status": "failed",
+                "validation": {
+                    "ok": False,
+                    "errors": [{"row": e.row, "message": e.message, "field": e.field} for e in vr.errors],
+                    "warnings": [{"row": w.row, "message": w.message, "field": w.field} for w in vr.warnings],
+                },
+            }
+        )
+        return _dataset_out(row)
+
+    await store.upload_bytes(settings.datasets_bucket, storage_path, data, "text/csv")
+    row = await store.create_dataset(
+        {
+            "id": dataset_id,
+            "project_id": project_id,
+            "user_id": user["id"],
+            "filename": file.filename or "upload.csv",
+            "storage_path": storage_path,
+            "data_hash": vr.data_hash,
+            "symbol": vr.symbol,
+            "n_trades": vr.n_trades,
+            "status": "ready",
+            "validation": {
+                "ok": True,
+                "errors": [],
+                "warnings": [{"row": w.row, "message": w.message, "field": w.field} for w in vr.warnings],
+            },
+        }
+    )
+    run_id = str(uuid4())
+    await store.create_run(
+        {
+            "id": run_id,
+            "project_id": project_id,
+            "dataset_id": dataset_id,
+            "user_id": user["id"],
+            "groups": ["moving_averages", "momentum", "volatility", "trend_strength", "vwap", "context"],
+            "timeframe": timeframe,
+            "status": "queued",
+        }
+    )
+    enqueue_training(run_id, storage_path)
+    return _dataset_out(row)
+
+
+@app.get("/api/projects/{project_id}/datasets", response_model=List[DatasetOut])
+async def list_datasets(project_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[DatasetOut]:
+    rows = await store.list_datasets(project_id)
+    return [_dataset_out(r) for r in rows]
+
+
+@app.post("/api/projects/{project_id}/runs", response_model=RunOut)
+async def create_run(
+    project_id: str,
+    body: RunCreate,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> RunOut:
+    if not run_limiter.allow(user["id"]):
+        raise HTTPException(429, "Run rate limit exceeded.")
+    ds_rows = await store.list_datasets(project_id)
+    if body.dataset_id:
+        ds = next((d for d in ds_rows if d.get("id") == body.dataset_id and d.get("status") == "ready"), None)
+        if not ds:
+            raise HTTPException(404, "Dataset not found or not ready.")
+    else:
+        ready = [d for d in ds_rows if d.get("status") == "ready"]
+        if not ready:
+            raise HTTPException(404, "No ready dataset for this project.")
+        ds = ready[0]
+    run_id = str(uuid4())
+    row = await store.create_run(
+        {
+            "id": run_id,
+            "project_id": project_id,
+            "dataset_id": ds["id"],
+            "user_id": user["id"],
+            "seed": body.seed,
+            "groups": body.groups,
+            "timeframe": body.timeframe,
+            "status": "queued",
+        }
+    )
+    enqueue_training(run_id, ds["storage_path"])
+    return _run_out(row)
+
+
+@app.get("/api/projects/{project_id}/runs", response_model=List[RunOut])
+async def list_runs(project_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[RunOut]:
+    rows = await store.list_runs(project_id)
+    return [_run_out(r) for r in rows]
+
+
+@app.get("/api/runs/{run_id}", response_model=RunOut)
+async def get_run(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> RunOut:
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    return _run_out(row)
+
+
+@app.post("/api/runs/{run_id}/lock", response_model=RunOut)
+async def lock_run(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> RunOut:
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if row.get("status") != "ready":
+        raise HTTPException(409, "Run is not ready to lock.")
+    await store.update_run(run_id, {"locked": True})
+    row["locked"] = True
+    return _run_out(row)
+
+
+@app.get("/api/runs/{run_id}/report")
+async def run_report(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> dict:
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if not row.get("report"):
+        raise HTTPException(409, "Report not ready.")
+    return row["report"]
+
+
+@app.get("/api/runs/{run_id}/download")
+async def run_download(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> dict:
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if row.get("status") != "ready" or not row.get("model_path"):
+        raise HTTPException(409, "Model not ready.")
+    ttl = settings.download_link_ttl
+    urls = {}
+    for key in ("model_path", "metadata_path", "config_path"):
+        p = row.get(key)
+        if p:
+            urls[key.replace("_path", "")] = await store.signed_url(settings.models_bucket, p, ttl)
+    return {"urls": urls, "expires_in": ttl, "verdict": row.get("verdict")}
