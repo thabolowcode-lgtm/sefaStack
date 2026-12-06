@@ -1,3 +1,6 @@
+import { clearToken } from "./auth";
+import { createClient } from "./supabase";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export class ApiError extends Error {
@@ -5,6 +8,25 @@ export class ApiError extends Error {
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
+  }
+}
+
+let sessionExpiredRedirected = false;
+
+async function handleSessionExpired() {
+  clearToken();
+  try {
+    await createClient().auth.signOut();
+  } catch {
+    // ignore: best-effort sign-out
+  }
+  if (
+    typeof window !== "undefined" &&
+    !sessionExpiredRedirected &&
+    !window.location.pathname.startsWith("/login")
+  ) {
+    sessionExpiredRedirected = true;
+    window.location.assign("/login?expired=1");
   }
 }
 
@@ -17,6 +39,12 @@ export async function api<T>(path: string, options: RequestInit & { token?: stri
   if (rest.body && !(rest.body instanceof FormData)) headers["Content-Type"] = "application/json";
 
   const res = await fetch(API_URL + path, { ...rest, headers });
+
+  if (res.status === 401) {
+    await handleSessionExpired();
+    throw new ApiError(401, "Your session has expired. Please sign in again.");
+  }
+
   if (!res.ok) {
     let detail = res.statusText;
     try {

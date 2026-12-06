@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     upload_rate_per_minute: int = 5
     run_rate_per_minute: int = 5
 
-    # sefaAI (LLM backend, server-side only) for auto-wiring the filter into a user's EA.
+    # sefaAI: optional server-side DeepSeek fallback. Users normally supply their
+    # own provider + API key in Settings (DeepSeek / OpenAI / Anthropic).
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"

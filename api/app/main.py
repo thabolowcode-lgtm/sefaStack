@@ -14,8 +14,9 @@ from fastapi.responses import FileResponse, Response
 from .auth import get_current_user
 from .config import settings
 from .deepseek import generate_insights, modify_ea, modify_ea_logger
+from . import llm
 from .queue import enqueue_training
-from .schemas import DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, InsightResponse, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, SetMergeRequest, ValidationOut
+from .schemas import AiSettingsOut, AiSettingsUpdate, DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, InsightResponse, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, SetMergeRequest, ValidationOut
 from .security import modify_limiter, run_limiter, upload_limiter
 from .store import SupabaseStore
 
@@ -36,6 +37,14 @@ _MQL5_FILES = frozenset({"TradeLogger.mqh", "TradeFilter.mqh"})
 
 def get_store() -> SupabaseStore:
     return SupabaseStore()
+
+
+async def _ai_config(store: SupabaseStore, user_id: str) -> dict:
+    """Fetch the user's sefaAI provider/key/model (falls back to server default)."""
+    try:
+        return await store.get_ai_settings(user_id)
+    except Exception:  # noqa: BLE001 - column may be missing until migration 000010
+        return {"provider": "deepseek", "api_key": "", "model": ""}
 
 
 def _project_out(row: dict) -> ProjectOut:
@@ -394,7 +403,7 @@ async def run_insights(
     if not modify_limiter.allow(user["id"]):
         raise HTTPException(429, "Insight generation rate limit reached. Try again later.")
 
-    result = await generate_insights(_insight_summary(row, report=row["report"]))
+    result = await generate_insights(_insight_summary(row, report=row["report"]), await _ai_config(store, user["id"]))
     if result.get("ok"):
         try:
             await store.update_run(run_id, {"insight": result["insight"]})
@@ -508,6 +517,7 @@ async def auto_wire_ea(
     result = await modify_ea(
         body.source,
         {"timeframe": row.get("timeframe"), "verdict": row.get("verdict")},
+        await _ai_config(store, user["id"]),
     )
     return EaModifyResponse(**result)
 
@@ -516,10 +526,34 @@ async def auto_wire_ea(
 async def wire_logger(
     body: EaModifyRequest,
     user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
 ) -> EaModifyResponse:
     """Rewrite a user's EA source to include the Sefa trade logger (via sefaAI)."""
     if not modify_limiter.allow(user["id"]):
         raise HTTPException(429, "EA modification rate limit reached. Try again later.")
 
-    result = await modify_ea_logger(body.source)
+    result = await modify_ea_logger(body.source, ai=await _ai_config(store, user["id"]))
     return EaModifyResponse(**result)
+
+
+# ---- sefaAI settings (user's own provider + API key) ----
+@app.get("/api/ai-settings", response_model=AiSettingsOut)
+async def read_ai_settings(user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> AiSettingsOut:
+    s = await _ai_config(store, user["id"])
+    return AiSettingsOut(
+        provider=s.get("provider") or "deepseek",
+        model=s.get("model") or "",
+        has_key=bool(s.get("api_key")),
+        key_masked=llm.mask_key(s.get("api_key") or ""),
+    )
+
+
+@app.put("/api/ai-settings", response_model=AiSettingsOut)
+async def write_ai_settings(body: AiSettingsUpdate, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> AiSettingsOut:
+    patch: dict = {"ai_provider": body.provider}
+    if body.model is not None:
+        patch["ai_model"] = body.model
+    if body.api_key:
+        patch["ai_api_key"] = body.api_key
+    await store.update_ai_settings(user["id"], patch)
+    return await read_ai_settings(user, store)

@@ -10,6 +10,7 @@ import {
   MoonOutlined,
   PlaySquareOutlined,
   QuestionCircleOutlined,
+  SettingOutlined,
   SunOutlined,
   UploadOutlined,
   UserOutlined,
@@ -24,6 +25,7 @@ const MENU = [
   { key: "runs", icon: <PlaySquareOutlined />, label: "Runs", href: "/runs" },
   { key: "uploads", icon: <UploadOutlined />, label: "Uploads", href: "/uploads" },
   { key: "reports", icon: <FileTextOutlined />, label: "Reports", href: "/reports" },
+  { key: "settings", icon: <SettingOutlined />, label: "Settings", href: "/settings" },
   { key: "howto", icon: <QuestionCircleOutlined />, label: "How to", href: "/setup" },
   { key: "profile", icon: <UserOutlined />, label: "Profile", href: "/profile" },
 ];

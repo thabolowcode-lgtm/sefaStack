@@ -1,8 +1,11 @@
-"""sefaAI integration: auto-wire the Sefa filter or logger into a user's EA.
+"""sefaAI integration: auto-wire the Sefa filter or logger into a user's EA and
+write run insights.
 
 The API key never reaches the browser. The web app posts the EA source to
 /api/runs/{run_id}/modify-ea (filter) or /api/wire-logger (logger), which call
-the sefaAI model here and return the modified source for review.
+the sefaAI model here and return the modified source for review. The provider
+(DeepSeek / OpenAI / Anthropic) and API key come from the user's Settings, with
+a server-side DeepSeek default as a fallback.
 """
 
 from __future__ import annotations
@@ -10,9 +13,8 @@ from __future__ import annotations
 import json
 from typing import Dict, List, Optional
 
-import httpx
-
 from .config import settings
+from . import llm
 
 _MAX_SOURCE_CHARS = 100_000
 
@@ -163,15 +165,29 @@ Never invent code you cannot see. The "code" field must be the user's source wit
 only the integration edits applied, nothing more."""
 
 
+def _resolve_ai(ai: Optional[Dict[str, object]]) -> Optional[tuple]:
+    """Resolve (provider, api_key, model) from user settings, else the server default."""
+    if ai and ai.get("api_key"):
+        provider = str(ai.get("provider") or "deepseek")
+        model = str(ai.get("model") or llm.default_model(provider))
+        return (provider, str(ai["api_key"]), model)
+    if settings.deepseek_api_key:
+        return ("deepseek", settings.deepseek_api_key, settings.deepseek_model)
+    return None
+
+
 async def _modify(
     source: str,
     system_prompt: str,
     reference: str,
     context: Dict[str, object],
+    ai: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     """Send the EA source to the sefaAI model and return the modified source (or a reason)."""
-    if not settings.deepseek_api_key:
-        return {"ok": False, "reason": "sefaAI is not configured on the server (missing API key)."}
+    cfg = _resolve_ai(ai)
+    if cfg is None:
+        return {"ok": False, "reason": "sefaAI is not configured. Add your AI provider API key in Settings."}
+    provider, api_key, model = cfg
     if len(source) > _MAX_SOURCE_CHARS:
         return {"ok": False, "reason": f"EA source is too long (max {_MAX_SOURCE_CHARS} characters)."}
 
@@ -187,47 +203,17 @@ async def _modify(
         source,
     ])
 
-    payload = {
-        "model": settings.deepseek_model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.0,
-        "stream": False,
-        "max_tokens": 65536,
-    }
-    url = settings.deepseek_base_url.rstrip("/") + "/chat/completions"
+    result = await llm.chat_json(
+        system_prompt, user_content, provider, api_key, model,
+        temperature=0.0, max_tokens=65536,
+    )
+    if not result.get("ok"):
+        return {"ok": False, "reason": result.get("reason")}
 
-    try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            resp = await client.post(
-                url,
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {settings.deepseek_api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": f"sefaAI request failed: {exc}"}
-
-    if resp.status_code != 200:
-        return {"ok": False, "reason": f"sefaAI API error {resp.status_code}: {resp.text[:300]}"}
-
-    try:
-        data = resp.json()
-        choice = data["choices"][0]
-        finish_reason = choice.get("finish_reason")
-        content = choice["message"]["content"]
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-        return {"ok": False, "reason": "sefaAI returned an unexpected response shape."}
-
-    if finish_reason == "length":
+    if result.get("finish_reason") in ("length", "max_tokens"):
         return {"ok": False, "reason": "Your EA is too long to modify in one pass (the model's reply was cut off). Try a shorter file, or paste one module at a time."}
 
-    parsed = _parse_json_object(content)
+    parsed = _parse_json_object(result.get("content"))
     if parsed is None:
         return {"ok": False, "reason": "sefaAI did not return valid JSON; please retry."}
 
@@ -251,14 +237,14 @@ async def _modify(
     }
 
 
-async def modify_ea(source: str, context: Dict[str, object]) -> Dict[str, object]:
+async def modify_ea(source: str, context: Dict[str, object], ai: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     """Wire the Sefa FILTER into an EA via sefaAI."""
-    return await _modify(source, _SYSTEM_PROMPT, _REFERENCE, context)
+    return await _modify(source, _SYSTEM_PROMPT, _REFERENCE, context, ai)
 
 
-async def modify_ea_logger(source: str, context: Optional[Dict[str, object]] = None) -> Dict[str, object]:
+async def modify_ea_logger(source: str, context: Optional[Dict[str, object]] = None, ai: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     """Wire the Sefa LOGGER into an EA via sefaAI."""
-    return await _modify(source, _LOGGER_SYSTEM_PROMPT, _LOGGER_REFERENCE, context or {})
+    return await _modify(source, _LOGGER_SYSTEM_PROMPT, _LOGGER_REFERENCE, context or {}, ai)
 
 
 _INSIGHTS_PROMPT = """You are a trading-strategy analyst. Given the results of a SefaStack
@@ -278,46 +264,23 @@ Return ONLY a JSON object with exactly this schema:
 If the inputs are insufficient, return {"ok": false, "reason": "<why>"}."""
 
 
-async def generate_insights(summary: Dict[str, object]) -> Dict[str, object]:
+async def generate_insights(summary: Dict[str, object], ai: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     """Ask sefaAI for a plain-English insight report on a completed run."""
-    if not settings.deepseek_api_key:
-        return {"ok": False, "reason": "sefaAI is not configured on the server."}
+    cfg = _resolve_ai(ai)
+    if cfg is None:
+        return {"ok": False, "reason": "sefaAI is not configured. Add your AI provider API key in Settings."}
+    provider, api_key, model = cfg
 
     NL = chr(10)
-    payload = {
-        "model": settings.deepseek_model,
-        "messages": [
-            {"role": "system", "content": _INSIGHTS_PROMPT},
-            {"role": "user", "content": "Run summary (JSON):" + NL + NL + json.dumps(summary, indent=2)},
-        ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.3,
-        "stream": False,
-        "max_tokens": 2000,
-    }
-    url = settings.deepseek_base_url.rstrip("/") + "/chat/completions"
-    try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                url,
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {settings.deepseek_api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": f"sefaAI request failed: {exc}"}
+    user_content = "Run summary (JSON):" + NL + NL + json.dumps(summary, indent=2)
+    result = await llm.chat_json(
+        _INSIGHTS_PROMPT, user_content, provider, api_key, model,
+        temperature=0.3, max_tokens=2000,
+    )
+    if not result.get("ok"):
+        return {"ok": False, "reason": result.get("reason")}
 
-    if resp.status_code != 200:
-        return {"ok": False, "reason": f"sefaAI API error {resp.status_code}: {resp.text[:300]}"}
-
-    try:
-        content = resp.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-        return {"ok": False, "reason": "sefaAI returned an unexpected response shape."}
-
-    parsed = _parse_json_object(content)
+    parsed = _parse_json_object(result.get("content"))
     if parsed is None or not parsed.get("ok"):
         reason = parsed.get("reason") if isinstance(parsed, dict) else None
         return {"ok": False, "reason": str(reason or "sefaAI could not generate insights.")}

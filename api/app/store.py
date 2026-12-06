@@ -31,6 +31,16 @@ class SupabaseStore:
             r.raise_for_status()
             return r
 
+    async def _get_json_or(self, path: str, default: Any, **params: str) -> Any:
+        """GET a table and return a default when it does not exist yet (unapplied migration)."""
+        try:
+            r = await self._request("GET", path, params=params)
+            return r.json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return default
+            raise
+
     # ---- projects ----
     async def create_project(self, user_id: str, name: str, symbol: str, timeframe: str, description: Optional[str] = None) -> Dict:
         body: Dict[str, Any] = {"user_id": user_id, "name": name, "symbol": symbol, "timeframe": timeframe}
@@ -127,6 +137,20 @@ class SupabaseStore:
     async def create_model(self, row: Dict[str, Any]) -> Dict:
         r = await self._request("POST", "/models", json=row, params={"select": "*"})
         return r.json()[0]
+
+    # ---- sefaAI settings (per-user provider + API key) ----
+    async def get_ai_settings(self, user_id: str) -> Dict[str, Any]:
+        r = await self._request("GET", "/users", params={"id": f"eq.{user_id}", "select": "*"})
+        rows = r.json()
+        row = rows[0] if rows else {}
+        return {
+            "provider": row.get("ai_provider") or "deepseek",
+            "api_key": row.get("ai_api_key") or "",
+            "model": row.get("ai_model") or "",
+        }
+
+    async def update_ai_settings(self, user_id: str, patch: Dict[str, Any]) -> None:
+        await self._request("PATCH", "/users", json=patch, params={"id": f"eq.{user_id}"})
 
     # ---- storage ----
     async def upload_bytes(self, bucket: str, path: str, data: bytes, content_type: str) -> None:

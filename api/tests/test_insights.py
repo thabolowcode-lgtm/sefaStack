@@ -32,6 +32,9 @@ class InsightStore:
     async def get_run(self, user_id, run_id):
         return self.runs.get(run_id)
 
+    async def get_ai_settings(self, user_id):
+        return {"provider": "deepseek", "api_key": "", "model": ""}
+
     async def update_run(self, run_id, patch):
         self.updates.append((run_id, patch))
         self.runs[run_id].update(patch)
@@ -47,7 +50,7 @@ def test_insights_generate_once_and_cache(monkeypatch):
     store = InsightStore()
     calls = {"n": 0}
 
-    async def fake_generate(summary):
+    async def fake_generate(summary, ai=None):
         calls["n"] += 1
         return {"ok": True, "insight": "cached insight"}
 
@@ -85,7 +88,7 @@ def test_insights_generate_once_and_cache(monkeypatch):
 def test_insights_requires_report(monkeypatch):
     store = InsightStore()
 
-    async def fake_generate(summary):
+    async def fake_generate(summary, ai=None):
         raise AssertionError("should not generate without a report")
 
     monkeypatch.setattr(main, "generate_insights", fake_generate)

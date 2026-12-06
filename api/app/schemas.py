@@ -109,3 +109,18 @@ class SetMergeRequest(BaseModel):
 class HealthOut(BaseModel):
     status: str = "ok"
     version: str = "1.0.0"
+
+
+# ---- sefaAI settings (per-user provider + API key) ----
+
+class AiSettingsOut(BaseModel):
+    provider: str = "deepseek"
+    model: str = ""
+    has_key: bool = False
+    key_masked: str = ""
+
+
+class AiSettingsUpdate(BaseModel):
+    provider: str = Field(default="deepseek", max_length=32)
+    model: Optional[str] = Field(default=None, max_length=120)
+    api_key: Optional[str] = Field(default=None, max_length=400)

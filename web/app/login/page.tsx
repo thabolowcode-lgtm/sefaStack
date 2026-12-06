@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Alert, Button, Form, Input, Typography } from "antd";
 import { createClient } from "@/lib/supabase";
@@ -12,6 +12,13 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [expired, setExpired] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setExpired(new URLSearchParams(window.location.search).get("expired") === "1");
+    }
+  }, []);
 
   async function onFinish(values: { email: string; password: string }) {
     setError("");
@@ -51,6 +58,17 @@ export default function LoginPage() {
       <Typography.Title level={3} style={{ marginTop: 0 }}>
         {mode === "signin" ? "Sign in" : "Create your account"}
       </Typography.Title>
+
+      {expired && (
+        <Alert
+          type="warning"
+          showIcon
+          message="Your session expired"
+          description="You were signed out. Please sign in again to continue."
+          style={{ marginBottom: 16 }}
+        />
+      )}
+
       <Form layout="vertical" onFinish={onFinish}>
         <Form.Item
           label="Email"

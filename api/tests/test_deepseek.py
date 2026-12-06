@@ -62,9 +62,12 @@ class _RunStore:
     async def get_run(self, user_id, run_id):
         return self.runs.get(run_id)
 
+    async def get_ai_settings(self, user_id):
+        return {"provider": "deepseek", "api_key": "", "model": ""}
+
 
 def test_modify_ea_endpoint(monkeypatch):
-    async def _fake_modify(source, context):
+    async def _fake_modify(source, context, ai=None):
         return {"ok": True, "code": "// modified", "summary": "done", "warnings": []}
 
     monkeypatch.setattr("app.main.modify_ea", _fake_modify)
@@ -88,7 +91,7 @@ def test_modify_ea_logger_requires_key(monkeypatch):
 
 
 def test_wire_logger_endpoint(monkeypatch):
-    async def _fake_logger(source):
+    async def _fake_logger(source, ai=None):
         return {"ok": True, "code": "// logger added", "summary": "done", "warnings": []}
 
     monkeypatch.setattr("app.main.modify_ea_logger", _fake_logger)

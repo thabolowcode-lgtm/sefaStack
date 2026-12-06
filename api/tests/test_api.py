@@ -40,9 +40,6 @@ class FakeStore:
     async def get_run(self, user_id, run_id):
         return None
 
-    async def _request(self, method, path, **kw):
-        return None
-
 
 def _override():
     app.dependency_overrides[get_current_user] = lambda: {"id": "u1", "email": "t@example.com"}
