@@ -22,10 +22,11 @@
 #include <TradeFilterConfig.mqh>
 
 // Tree model file (Common Files folder). The generated TradeFilterConfig.mqh
-// defines TF_TREE_FILE with a unique per-run name (<symbol>_<timeframe>_...);
-// the value here is only a fallback for hand-written configs.
+// defines TF_TREE_FILE with a unique per-run name (<symbol>_<timeframe>_...).
+// This fallback only fires when that config is missing or out of date; it points
+// at a name that should not exist so the error message is self-explanatory.
 #ifndef TF_TREE_FILE
-#define TF_TREE_FILE "sefastack_model.txt"
+#define TF_TREE_FILE "UPDATE_CONFIG_TF_TREE_FILE_MISSING"
 #endif
 
 struct TF_Node
@@ -43,6 +44,19 @@ int      tf_nTrees = 0;
 bool     tf_loaded = false;
 bool     tf_allow_unfiltered = false;
 bool     tf_log = true;
+
+// Apply-results inputs (V2 simple rules). TF_Mode: 0 = smart model, 1 = rules.
+// A rule is one threshold condition on a logger feature slot (0..17), applied to
+// a single direction (1 = long, -1 = short). TF_RxFeature = -1 disables that rule.
+input int    TF_Mode = 0;
+input int    TF_R1Feature = -1;
+input int    TF_R1Dir = 1;
+input int    TF_R1Op = 1;          // 0 = <=, 1 = >=
+input double TF_R1Threshold = 0.0;
+input int    TF_R2Feature = -1;
+input int    TF_R2Dir = 1;
+input int    TF_R2Op = 1;
+input double TF_R2Threshold = 0.0;
 
 // Accept the model symbol, or the model symbol plus a broker suffix
 // (e.g. EURUSDm for a model trained on EURUSD). Broker suffixes like "m",
@@ -116,17 +130,6 @@ bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnErro
       return(false);
      }
 
-   if(!FileIsExist(TF_TREE_FILE, FILE_COMMON))
-     {
-      PrintFormat("TradeFilter: %s not found in Common Files. Blocking.", TF_TREE_FILE);
-      return(false);
-     }
-   if(!TF_LoadModel(TF_TREE_FILE))
-     {
-      PrintFormat("TradeFilter: could not load %s. Blocking.", TF_TREE_FILE);
-      return(false);
-     }
-
    // Reuse the logger feature function (same handles, same last-closed-bar timing).
    if(!TL_Init(symbol, tf))
      {
@@ -134,9 +137,25 @@ bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnErro
       return(false);
      }
 
+   if(TF_Mode == 0)
+     {
+      if(!FileIsExist(TF_TREE_FILE, FILE_COMMON))
+        {
+         PrintFormat("TradeFilter: %s not found in Common Files. Blocking.", TF_TREE_FILE);
+         return(false);
+        }
+      if(!TF_LoadModel(TF_TREE_FILE))
+        {
+         PrintFormat("TradeFilter: could not load %s. Blocking.", TF_TREE_FILE);
+         return(false);
+        }
+      PrintFormat("TradeFilter: model loaded (%s, %s, threshold %.4f, %d trees).",
+                  TF_SYMBOL, EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME), TF_THRESHOLD, tf_nTrees);
+     }
+   else
+      Print("TradeFilter: simple rules mode (TF_Mode=1).");
+
    tf_loaded = true;
-   PrintFormat("TradeFilter: model loaded (%s, %s, threshold %.4f, %d trees).",
-               TF_SYMBOL, EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME), TF_THRESHOLD, tf_nTrees);
    return(true);
   }
 
@@ -182,10 +201,49 @@ double TF_Score(int direction)
    return winProb;
   }
 
+// Rule-mode helper: one threshold condition on a logger feature slot.
+bool TF_RulePass(const int feature, const int op, const double threshold, const double &f[])
+  {
+   if(feature < 0 || feature >= TL_N)
+      return(true);
+   double v = f[feature];
+   return(op == 1 ? v >= threshold : v <= threshold);
+  }
+
+// Rule mode: keep the entry only if every active rule passes for its direction.
+bool TF_AllowRules(const int direction)
+  {
+   double f[TL_N];
+   if(!TL_Features(direction, f))
+     {
+      if(tf_log)
+         PrintFormat("TradeFilter: features unavailable; %s entries.",
+                     tf_allow_unfiltered ? "allowing (unfiltered opt-in)" : "blocking");
+      return(tf_allow_unfiltered);
+     }
+   if(TF_R1Feature >= 0 && direction == TF_R1Dir && !TF_RulePass(TF_R1Feature, TF_R1Op, TF_R1Threshold, f))
+     {
+      if(tf_log)
+         PrintFormat("TradeFilter: dir=%+d blocked by rule 1 (slot %d).", direction, TF_R1Feature);
+      return(false);
+     }
+   if(TF_R2Feature >= 0 && direction == TF_R2Dir && !TF_RulePass(TF_R2Feature, TF_R2Op, TF_R2Threshold, f))
+     {
+      if(tf_log)
+         PrintFormat("TradeFilter: dir=%+d blocked by rule 2 (slot %d).", direction, TF_R2Feature);
+      return(false);
+     }
+   if(tf_log)
+      PrintFormat("TradeFilter: dir=%+d rules ALLOW.", direction);
+   return(true);
+  }
+
 // Decide whether to allow an entry in the given direction.
 // Returns true to allow, false to skip. Never blocks exits/stops.
 bool TF_Allow(int direction)
   {
+   if(TF_Mode == 1)
+      return TF_AllowRules(direction);
    double score = TF_Score(direction);
    if(score < 0.0)
      {

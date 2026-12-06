@@ -19,7 +19,7 @@ web/      Next.js + TypeScript + Tailwind + Recharts interface
 api/      FastAPI + Pydantic (typed validation, Supabase auth/storage, RQ)
 worker/   RQ worker (validate -> train -> report -> export)
 ml/       Pure, testable pipeline (runs standalone from the command line)
-mql5/     TradeLogger.mqh (v4), TradeFilter.mqh, TradeFilterConfig.mqh
+mql5/     TradeLogger.mqh (v5), TradeFilter.mqh, TradeFilterConfig.mqh
 db/       Supabase Postgres schema with row-level security
 tests/    (ml/tests and api/tests hold the pytest suites)
 ```

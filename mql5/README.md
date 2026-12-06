@@ -6,7 +6,7 @@ that produced the training CSV.
 
 | File | Purpose |
 |------|---------|
-| TradeLogger.mqh | v4 logger: logs entry features + outcome + exit_time. |
+| TradeLogger.mqh | v5 logger: logs entry features + outcome + exit_time + position_id/initial_risk. |
 | TradeFilter.mqh | Live native tree filter (no ONNX): TF_Init / TF_Allow / TF_Deinit. |
 | TradeFilterConfig.mqh | Generated per model (feature order, threshold, symbol, timeframe). |
 
@@ -51,7 +51,7 @@ void OnTradeTransaction(...) { ... TL_LogEntry(deal_ticket); }
 
 double OnTester()
   {
-   TL_Export("my_ea_v4.csv");
+   TL_Export("my_ea.csv");
    return 0.0;
   }
 ```

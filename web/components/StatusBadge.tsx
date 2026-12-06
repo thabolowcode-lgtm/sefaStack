@@ -1,9 +1,14 @@
+import { Tag } from "antd";
+
+const MAP: Record<string, { color: string; text: string }> = {
+  ready: { color: "success", text: "ready" },
+  failed: { color: "error", text: "failed" },
+  queued: { color: "warning", text: "queued" },
+  training: { color: "processing", text: "training" },
+  running: { color: "processing", text: "running" },
+};
+
 export default function StatusBadge({ status }: { status: string }) {
-  const color =
-    status === "ready"
-      ? "bg-green-100 text-green-700"
-      : status === "failed"
-      ? "bg-red-100 text-red-700"
-      : "bg-amber-100 text-amber-700";
-  return <span className={"rounded-full px-2 py-0.5 text-xs " + color}>{status}</span>;
+  const m = MAP[status] ?? { color: "default", text: status };
+  return <Tag color={m.color}>{m.text}</Tag>;
 }

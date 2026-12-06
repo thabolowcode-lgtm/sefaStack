@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Button, Form, Input, Select } from "antd";
 import { SYMBOLS, TIMEFRAMES } from "@/lib/trading";
 
 export interface ProjectFormValues {
@@ -21,76 +21,35 @@ export default function ProjectForm({
   busy?: boolean;
   onSubmit: (values: ProjectFormValues) => void;
 }) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [symbol, setSymbol] = useState(initial?.symbol ?? SYMBOLS[0]);
-  const [timeframe, setTimeframe] = useState(initial?.timeframe ?? "H1");
+  const [form] = Form.useForm();
 
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit({ name, description, symbol, timeframe });
+    <Form
+      form={form}
+      layout="vertical"
+      initialValues={{
+        name: initial?.name ?? "",
+        description: initial?.description ?? "",
+        symbol: initial?.symbol ?? SYMBOLS[0],
+        timeframe: initial?.timeframe ?? "H1",
       }}
-      className="space-y-4"
+      onFinish={(values) => onSubmit(values)}
     >
-      <div>
-        <label className="block text-sm font-medium text-slate-700">Name</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-          required
-          autoFocus
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-slate-700">
-          Description <span className="font-normal text-slate-400">(optional)</span>
-        </label>
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={3}
-          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-          placeholder="What is this project about?"
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-slate-700">Symbol</label>
-        <select
-          value={symbol}
-          onChange={(e) => setSymbol(e.target.value)}
-          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
-        >
-          {SYMBOLS.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-slate-700">Timeframe</label>
-        <select
-          value={timeframe}
-          onChange={(e) => setTimeframe(e.target.value)}
-          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
-        >
-          {TIMEFRAMES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-      </div>
-      <button
-        type="submit"
-        disabled={busy}
-        className="w-full rounded-lg bg-brand-600 px-4 py-2 text-white hover:bg-brand-700 disabled:opacity-50"
-      >
-        {busy ? "Saving..." : submitLabel}
-      </button>
-    </form>
+      <Form.Item label="Name" name="name" rules={[{ required: true, message: "Name is required" }]}>
+        <Input autoFocus />
+      </Form.Item>
+      <Form.Item label="Description (optional)" name="description">
+        <Input.TextArea rows={3} placeholder="What is this strategy about?" />
+      </Form.Item>
+      <Form.Item label="Symbol" name="symbol">
+        <Select options={SYMBOLS.map((s) => ({ value: s, label: s }))} />
+      </Form.Item>
+      <Form.Item label="Timeframe" name="timeframe">
+        <Select options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} />
+      </Form.Item>
+      <Button type="primary" htmlType="submit" loading={busy} block>
+        {submitLabel}
+      </Button>
+    </Form>
   );
 }

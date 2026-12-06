@@ -126,6 +126,34 @@ def _top_drivers(model: object, X: pd.DataFrame, features: Sequence[str], n_top:
     return [[dict(d) for d in fallback] for _ in range(len(X))]
 
 
+def _global_importance(model: object, X: pd.DataFrame, features: Sequence[str]) -> List[Dict[str, object]]:
+    """Mean absolute SHAP per feature across the test rows, sorted descending."""
+    try:
+        import shap  # type: ignore
+
+        expl = shap.TreeExplainer(model)
+        sv = expl.shap_values(X)
+        if isinstance(sv, list):
+            sv = sv[1]  # win class for a binary classifier
+        sv = np.asarray(sv, dtype=float)
+        if sv.ndim == 1:
+            sv = sv.reshape(1, -1)
+        imp = np.abs(sv).mean(axis=0)
+    except Exception:
+        imp = getattr(model, "feature_importances_", None)
+        if imp is None:
+            return []
+        imp = np.asarray(imp, dtype=float)
+
+    order = np.argsort(-imp)
+    out = []
+    for j in order:
+        j = int(j)
+        if j < len(features):
+            out.append({"feature": features[j], "importance": float(imp[j])})
+    return out
+
+
 def _subset_report(
     test: pd.DataFrame,
     model: Optional[TrainedModel],
@@ -160,6 +188,7 @@ def _subset_report(
     if include_per_trade:
         X = test[model.features].astype(float)
         drivers = _top_drivers(model.model, X, model.features)
+        out["feature_importance"] = _global_importance(model.model, X, model.features)
         out["per_trade"] = []
         for i, (_, row) in enumerate(test.iterrows()):
             out["per_trade"].append(
@@ -237,6 +266,58 @@ def build_final_report(
             "(spread changes, slippage, requotes, latency, gaps, swaps, commissions). "
             "Past performance does not guarantee future results. This is a research tool, not financial advice."
         ),
+    }
+
+
+def build_driver_simulations(split: object, model: object, n_top: int = 8) -> List[Dict[str, object]]:
+    """Pre-compute single-driver neutralization results for the top drivers.
+
+    "Neutralising" a driver means setting it to its training mean, which removes
+    that feature's variation without retraining. Re-scoring the final test shows
+    how the filter's decision would change if that driver carried no information.
+    """
+    test = split.test
+    feats = [f for f in model.features if f != "direction"]
+    means = split.train[feats].astype(float).mean()
+    X = test[model.features].astype(float)
+    importance = _global_importance(model.model, X, model.features)
+    top = [d["feature"] for d in importance if d["feature"] != "direction"][:n_top]
+
+    sims: List[Dict[str, object]] = []
+    for feat in top:
+        modified = test.copy()
+        modified[feat] = float(means[feat])
+        scores = model.score(modified)
+        keep = scores >= model.threshold
+        kept = test[keep]
+        net = kept["net_profit"].astype(float)
+        win = kept["win"].astype(int)
+        sims.append(
+            {
+                "feature": feat,
+                "neutral": float(means[feat]),
+                "n_kept": int(keep.sum()),
+                "expectancy": float(net.mean()) if len(net) else None,
+                "net_profit": float(net.sum()),
+                "win_rate": float(win.mean()) if len(win) else None,
+            }
+        )
+    return sims
+
+
+def build_apply_results(split: object, model: object) -> Dict[str, object]:
+    """Range analysis, simple rules and driver simulations (train + comparison only)."""
+    from .range_analysis import range_analysis
+    from .rules import derive_rules, evaluate_rules, rule_effect
+
+    feats = [f for f in model.features if f != "direction"]
+    rules = derive_rules(split.train, split.compare, feats, max_rules=2)
+    return {
+        "range_analysis": range_analysis(split.train, feats),
+        "rules": [r.to_dict() for r in rules],
+        "rule_effects": [rule_effect(split.compare, r) for r in rules],
+        "comparison": evaluate_rules(split.compare, rules),
+        "driver_simulations": build_driver_simulations(split, model),
     }
 
 

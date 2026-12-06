@@ -1,4 +1,4 @@
-"""CSV validation for the v4 logger contract.
+"""CSV validation for the v4/v5 logger contract.
 
 Every check that can point at a row reports the 1-based file line number
 (header = line 1, first data row = line 2) and a plain fix.
@@ -87,24 +87,27 @@ def validate(path: str) -> ValidationResult:
         return result
 
     header_cols = [c.strip() for c in header_line.split(",")]
-    v3_cols = [c for c in C.COLUMNS if c != "exit_time"]
+    v3_cols = [c for c in C.V4_COLUMNS if c != "exit_time"]
     if header_cols == v3_cols:
         result.errors.append(
             Issue(
                 1,
                 "This CSV is the v3 format (it is missing the exit_time column). "
-                "Re-export with the v4 TradeLogger.mqh (mql5/TradeLogger.mqh), which adds exit_time. "
-                "V1 accepts v4 only.",
+                "Re-export with the current TradeLogger.mqh (v4 or v5), which adds exit_time.",
                 "header",
             )
         )
         return result
-    if header_cols != C.COLUMNS:
+    if header_cols == C.V4_COLUMNS:
+        is_v5 = False
+    elif header_cols == C.V5_COLUMNS:
+        is_v5 = True
+    else:
         result.errors.append(
             Issue(
                 1,
                 "Columns are wrong or out of order. "
-                f"Expected exactly: {', '.join(C.COLUMNS)}. "
+                f"Expected v4: {', '.join(C.V4_COLUMNS)} or v5: {', '.join(C.V5_COLUMNS)}. "
                 f"Got: {', '.join(header_cols) if header_cols else '(empty)'}.",
                 "header",
             )
@@ -126,15 +129,15 @@ def validate(path: str) -> ValidationResult:
     n = len(df)
 
     # --- feature version -------------------------------------------------
-    bad_ver = df["feature_version"] != C.FEATURE_VERSION
+    bad_ver = ~df["feature_version"].isin(list(C.ACCEPTED_FEATURE_VERSIONS))
     if bad_ver.any():
         rows = _rows_of(bad_ver)
         errors.append(
             Issue(
                 rows[0],
-                f"feature_version must be {C.FEATURE_VERSION!r} (V1 accepts v4 only); "
+                f"feature_version must be v4 or v5; "
                 f"found other values on {int(bad_ver.sum())} row(s), e.g. line(s) {rows}. "
-                "Re-export with the v4 logger.",
+                "Re-export with the current logger.",
                 "feature_version",
             )
         )
@@ -283,6 +286,50 @@ def validate(path: str) -> ValidationResult:
             )
         )
 
+    # --- exit-as-entry mirror (the logger recorded an exit as a new entry) ---
+    et = exit_time.to_numpy()
+    tm = time.to_numpy()
+    dr = direction.to_numpy(dtype=float)
+    nt = net.to_numpy(dtype=float)
+    valid = (~np.isnat(et)) & (~np.isnat(tm)) & (~np.isnan(dr)) & (~np.isnan(nt))
+    zero_dur = valid & (et == tm)
+    if zero_dur.any():
+        nz = valid & ~zero_dur
+        key_set = set()
+        for j in np.flatnonzero(nz):
+            key_set.add((et[j], int(dr[j]), round(float(nt[j]), 2)))
+        phantom = np.zeros(len(df), dtype=bool)
+        for i in np.flatnonzero(zero_dur):
+            if (tm[i], -int(dr[i]), round(float(nt[i]), 2)) in key_set:
+                phantom[i] = True
+        if phantom.any():
+            rows = _rows_of(pd.Series(phantom))
+            errors.append(
+                Issue(
+                    rows[0],
+                    f"{int(phantom.sum())} row(s) look like an exit logged as a new entry "
+                    f"(zero duration and mirrors another trade), e.g. line(s) {rows}. "
+                    "Re-export with the fixed TradeLogger.mqh that records only DEAL_ENTRY_IN deals.",
+                    "exit_time",
+                )
+            )
+
+    # --- duplicate positions (v5 position_id) -----------------------------
+    if is_v5:
+        pos_ids = df["position_id"].astype(str).str.strip()
+        dup_pos = (pos_ids != "") & pos_ids.duplicated(keep=False)
+        if dup_pos.any():
+            rows = _rows_of(dup_pos)
+            errors.append(
+                Issue(
+                    rows[0],
+                    f"Duplicate position_id on {int(dup_pos.sum())} row(s), e.g. line(s) {rows}. "
+                    "The same position was logged more than once (an exit recorded as a new entry, "
+                    "or unsupported scaling-in). Re-export with the fixed logger.",
+                    "position_id",
+                )
+            )
+
     # --- stop early on errors -------------------------------------------
     if errors:
         result.errors = errors
@@ -349,30 +396,4 @@ def validate(path: str) -> ValidationResult:
             )
         )
 
-    # --- fixed-lot heuristic --------------------------------------------
-    lot_warning = _lot_size_warning(clean)
-    if lot_warning:
-        result.warnings.append(Issue(None, lot_warning))
-
     return result
-
-
-def _lot_size_warning(df: pd.DataFrame) -> Optional[str]:
-    """Heuristic: fixed lot sizing keeps |net_profit| magnitudes similar."""
-    winners = df.loc[df["win"] == 1, "net_profit"].abs()
-    losers = df.loc[df["win"] == 0, "net_profit"].abs()
-    for label, s in (("winning", winners), ("losing", losers)):
-        if len(s) < 5:
-            continue
-        mean = float(s.mean())
-        if mean <= 0:
-            continue
-        cv = float(s.std() / mean)
-        max_to_median = float(s.max() / (s.median() + 1e-12))
-        if cv > 1.5 or max_to_median > 20:
-            return (
-                f"{label.capitalize()} trade sizes vary a lot (coefficient of variation {cv:.2f}, "
-                f"max/median {max_to_median:.1f}), which suggests non-fixed lot sizing. "
-                "Confirm the EA used a fixed lot size; otherwise the win/loss model is not a fair filter."
-            )
-    return None

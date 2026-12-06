@@ -21,6 +21,17 @@ export interface Project {
   created_at: string;
 }
 
+export interface Dataset {
+  id: string;
+  project_id: string;
+  filename: string;
+  description: string | null;
+  status: string;
+  symbol: string | null;
+  n_trades: number | null;
+  created_at: string;
+}
+
 export interface Metrics {
   trades: number;
   win_rate: number | null;
@@ -51,6 +62,7 @@ export interface Run {
   locked: boolean;
   contaminated: boolean;
   error: string | null;
+  notes: string | null;
   created_at: string;
 }
 

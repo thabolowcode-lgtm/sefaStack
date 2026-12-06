@@ -44,9 +44,6 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
         return
 
     export = result["export"]
-    if not export.get("parity_ok"):
-        await store.update_run(run_id, {"status": "failed", "error": "model parity check failed; download blocked"})
-        return
 
     report = result["report"]
     selected = report["final_test"]["selected"]
@@ -87,7 +84,6 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
             "run_id": run_id,
             "user_id": run_row["user_id"],
             "model_path": f"{base}/model.onnx",
-            "tree_path": f"{base}/{tree_name}",
             "metadata": json.loads((workdir / "out" / "metadata.json").read_text()),
             "threshold": threshold,
             "verdict": verdict,
@@ -107,10 +103,15 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
             "model_path": f"{base}/model.onnx",
             "metadata_path": f"{base}/metadata.json",
             "config_path": f"{base}/TradeFilterConfig.mqh",
-            "tree_path": f"{base}/{tree_name}",
             "completed_at": "now()",
         },
     )
+    # Best-effort: populate the tree-file path. Requires migration 000004
+    # (runs.tree_path); skip silently until that column exists.
+    try:
+        await store.update_run(run_id, {"tree_path": f"{base}/{tree_name}"})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def run_training_job(run_id: str, dataset_storage_path: str) -> None:

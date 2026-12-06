@@ -65,6 +65,11 @@ Integration rules (follow EXACTLY):
 3. Add the line  input bool InpUseSefaFilter = true;  near the other input parameters.
 4. In OnInit(), AFTER the EA's own initialisation has succeeded, add the line:
    if(InpUseSefaFilter && !TF_Init(_Symbol, _Period)) return INIT_FAILED;
+   NOTE: TF_Init also initialises the Sefa logger internally (it calls TL_Init), so if the
+   EA also logs with TradeLogger, do NOT add a separate TL_Init while the filter is on.
+   Use the conditional form:
+   if(InpUseSefaFilter) { if(!TF_Init(_Symbol, _Period)) return INIT_FAILED; }
+   else                 { if(!TL_Init(_Symbol, _Period)) return INIT_FAILED; }
 5. Find EVERY place the EA opens a NEW market entry and gate ONLY those calls:
    - long entry  ->  (!InpUseSefaFilter || TF_Allow(1))
    - short entry ->  (!InpUseSefaFilter || TF_Allow(-1))
@@ -108,7 +113,7 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
 // 4) Export the CSV from OnTester():
 double OnTester()
   {
-   TL_Export("trades_myea_v4.csv");
+   TL_Export("trades_myea.csv");
    return 0.0;
   }"""
 
@@ -118,7 +123,7 @@ trading logic. The logger only records; it never changes entries, exits, stops,
 sizing or risk.
 
 The logger lives in this MQL5 include file (already installed in MQL5/Include):
-- TradeLogger.mqh  (v4)
+- TradeLogger.mqh  (v5)
 
 Logger API you may use:
 - bool TL_Init(const string symbol, ENUM_TIMEFRAMES tf)
@@ -134,12 +139,16 @@ Integration rules (follow EXACTLY):
 2. Add the line  #include <TradeLogger.mqh>  after the EA's other #include lines.
 3. In OnInit(), AFTER the EA's own initialisation has succeeded, add the line:
    if(!TL_Init(_Symbol, _Period)) return INIT_FAILED;
+   NOTE: if the EA will also use the Sefa filter (TradeFilter.mqh), its TF_Init() already
+   calls TL_Init() internally, so only call TL_Init when the filter is disabled:
+   if(InpUseSefaFilter) { if(!TF_Init(_Symbol, _Period)) return INIT_FAILED; }
+   else                 { if(!TL_Init(_Symbol, _Period)) return INIT_FAILED; }
 4. Add or extend OnTradeTransaction so that, on TRADE_TRANSACTION_DEAL_ADD with a
    non-zero ticket, it calls  TL_LogEntry(trans.deal);  (only for new entry deals).
    If the EA has no OnTradeTransaction, add it with the exact MQL5 signature
    (const MqlTradeTransaction& trans, const MqlTradeRequest& request,
    const MqlTradeResult& result).
-5. Add or extend OnTester() so it calls  TL_Export("trades_myea_v4.csv");  and
+5. Add or extend OnTester() so it calls  TL_Export("trades_myea.csv");  and
    returns 0.0.
 6. Do not change order sizing, lot calculation, risk, magic numbers, or anything else.
 
@@ -250,6 +259,73 @@ async def modify_ea(source: str, context: Dict[str, object]) -> Dict[str, object
 async def modify_ea_logger(source: str, context: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     """Wire the Sefa LOGGER into an EA via sefaAI."""
     return await _modify(source, _LOGGER_SYSTEM_PROMPT, _LOGGER_REFERENCE, context or {})
+
+
+_INSIGHTS_PROMPT = """You are a trading-strategy analyst. Given the results of a SefaStack
+take/skip filter evaluation, write a short, honest insight report (3-5 short
+paragraphs) for the strategy's author.
+
+Rules:
+- NEVER promise or imply profit or future performance.
+- Be specific about what the numbers show, using the provided metrics.
+- Explain which indicators/feature groups the model relies on (feature importance).
+- Compare unfiltered vs filtered performance factually.
+- Point out risks and limitations (small sample, overfit signals, timeframe-specific edge).
+- Use plain English; no markdown headings, no bullet lists. Keep it under 250 words.
+
+Return ONLY a JSON object with exactly this schema:
+{"ok": true, "insight": "<the plain-text insight report>"}
+If the inputs are insufficient, return {"ok": false, "reason": "<why>"}."""
+
+
+async def generate_insights(summary: Dict[str, object]) -> Dict[str, object]:
+    """Ask sefaAI for a plain-English insight report on a completed run."""
+    if not settings.deepseek_api_key:
+        return {"ok": False, "reason": "sefaAI is not configured on the server."}
+
+    NL = chr(10)
+    payload = {
+        "model": settings.deepseek_model,
+        "messages": [
+            {"role": "system", "content": _INSIGHTS_PROMPT},
+            {"role": "user", "content": "Run summary (JSON):" + NL + NL + json.dumps(summary, indent=2)},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.3,
+        "stream": False,
+        "max_tokens": 2000,
+    }
+    url = settings.deepseek_base_url.rstrip("/") + "/chat/completions"
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                url,
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {settings.deepseek_api_key}",
+                    "Content-Type": "application/json",
+                },
+            )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": f"sefaAI request failed: {exc}"}
+
+    if resp.status_code != 200:
+        return {"ok": False, "reason": f"sefaAI API error {resp.status_code}: {resp.text[:300]}"}
+
+    try:
+        content = resp.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+        return {"ok": False, "reason": "sefaAI returned an unexpected response shape."}
+
+    parsed = _parse_json_object(content)
+    if parsed is None or not parsed.get("ok"):
+        reason = parsed.get("reason") if isinstance(parsed, dict) else None
+        return {"ok": False, "reason": str(reason or "sefaAI could not generate insights.")}
+
+    insight = parsed.get("insight")
+    if not isinstance(insight, str) or not insight.strip():
+        return {"ok": False, "reason": "sefaAI returned an empty insight."}
+    return {"ok": True, "insight": insight}
 
 
 def _parse_json_object(content: object) -> Optional[Dict]:

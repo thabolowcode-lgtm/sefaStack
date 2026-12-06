@@ -54,6 +54,7 @@ class ValidationOut(BaseModel):
 
 class DatasetOut(BaseModel):
     id: str
+    project_id: str
     filename: str
     description: Optional[str] = None
     status: str
@@ -79,6 +80,7 @@ class RunOut(BaseModel):
     contaminated: bool = False
     error: Optional[str] = None
     notes: Optional[str] = None
+    insight: Optional[str] = None
     created_at: str
 
 
@@ -92,6 +94,16 @@ class EaModifyResponse(BaseModel):
     summary: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
     reason: Optional[str] = None
+
+
+class InsightResponse(BaseModel):
+    ok: bool
+    insight: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class SetMergeRequest(BaseModel):
+    existing_set: str = ""
 
 
 class HealthOut(BaseModel):

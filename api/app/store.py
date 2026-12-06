@@ -106,6 +106,20 @@ class SupabaseStore:
         r = await self._request("GET", "/runs", params={"project_id": f"eq.{project_id}", "select": "*"})
         return r.json()
 
+    async def list_all_runs(self, user_id: str) -> List[Dict]:
+        r = await self._request(
+            "GET", "/runs",
+            params={"user_id": f"eq.{user_id}", "select": "*", "order": "created_at.desc"},
+        )
+        return r.json()
+
+    async def list_all_datasets(self, user_id: str) -> List[Dict]:
+        r = await self._request(
+            "GET", "/datasets",
+            params={"user_id": f"eq.{user_id}", "select": "*", "order": "created_at.desc"},
+        )
+        return r.json()
+
     async def insert_trade_decisions(self, rows: List[Dict[str, Any]]) -> None:
         if rows:
             await self._request("POST", "/trade_decisions", json=rows)

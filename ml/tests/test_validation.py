@@ -102,14 +102,43 @@ def test_class_imbalance_warns(tmp_path):
     assert any("under 20%" in w.message for w in vr.warnings)
 
 
-def test_duplicates_warn(tmp_path):
+def test_duplicate_position_rejected(tmp_path):
     p = make_sample_csv(str(tmp_path / "in.csv"), n=600)
     df = pd.read_csv(p)
     df = pd.concat([df, df.iloc[[0]]], ignore_index=True)
     df.to_csv(p, index=False)
     vr = validate(p)
-    assert vr.ok
-    assert any("duplicate" in w.message for w in vr.warnings)
+    assert not vr.ok
+    assert any(e.field == "position_id" for e in vr.errors)
+
+
+def test_v4_upload_still_works(tmp_path):
+    # Drop the v5 columns and label it v4: a legacy v4 log must still validate.
+    p = make_sample_csv(str(tmp_path / "v4.csv"), n=600)
+    df = pd.read_csv(p, dtype=str)
+    df = df.drop(columns=["position_id", "initial_risk"])
+    df["feature_version"] = "v4"
+    df.to_csv(p, index=False)
+    vr = validate(p)
+    assert vr.ok, [e.message for e in vr.errors]
+    assert vr.n_trades == 600
+
+
+def test_exit_as_entry_rejected(tmp_path):
+    # Regression: an exit logged as a new entry (zero duration, mirrors another
+    # trade) must be rejected.
+    p = make_sample_csv(str(tmp_path / "bug.csv"), n=600)
+    df = pd.read_csv(p, dtype=str)
+    first = df.iloc[0]
+    phantom = first.copy()
+    phantom["time"] = first["exit_time"]
+    phantom["exit_time"] = first["exit_time"]
+    phantom["direction"] = str(-int(first["direction"]))
+    df = pd.concat([df, phantom.to_frame().T], ignore_index=True)
+    df.to_csv(p, index=False)
+    vr = validate(p)
+    assert not vr.ok
+    assert any("new entry" in e.message for e in vr.errors)
 
 
 def test_errors_carry_row_numbers(tmp_path):

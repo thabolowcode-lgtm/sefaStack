@@ -1,20 +1,21 @@
 //+------------------------------------------------------------------+
 //| TradeLogger.mqh - logs entry features and outcomes for ML        |
 //| Run a SINGLE backtest (not optimisation).                        |
-//| v4: adds an exit_time column; feature calculations unchanged.    |
+//| v5: adds position_id + initial_risk; records DEAL_ENTRY_IN only. |
 //+------------------------------------------------------------------+
 #ifndef SEFASTACK_TRADELOGGER_MQH
 #define SEFASTACK_TRADELOGGER_MQH
 
 #property strict
 #define TL_N 18
-#define TL_FEATURE_VERSION "v4"
+#define TL_FEATURE_VERSION "v5"
 
 struct TL_Row
   {
    ulong    posId;
    datetime time;
    int      dir;
+   double   risk;
    double   f[TL_N];
   };
 
@@ -135,15 +136,19 @@ bool TL_Features(int dir, double &f[])
    return(true);
   }
 
-// Call right after an entry fills, passing the deal ticket.
-void TL_LogEntry(ulong deal)
+// Call right after an entry fills, passing the deal ticket. Only DEAL_ENTRY_IN
+// deals are recorded; exits must never be logged as new entries.
+void TL_LogEntry(ulong deal, double initialRisk = 0.0)
   {
    if(!HistoryDealSelect(deal))
+      return;
+   if(HistoryDealGetInteger(deal, DEAL_ENTRY) != DEAL_ENTRY_IN)
       return;
    TL_Row r;
    r.posId = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
    r.time  = (datetime)HistoryDealGetInteger(deal, DEAL_TIME);
    r.dir   = HistoryDealGetInteger(deal, DEAL_TYPE) == DEAL_TYPE_BUY ? 1 : -1;
+   r.risk  = initialRisk;
    if(!TL_Features(r.dir, r.f))
       return;
    int n = ArraySize(tl_rows);
@@ -151,7 +156,7 @@ void TL_LogEntry(ulong deal)
    tl_rows[n] = r;
   }
 
-// Call from OnTester(). Writes to the terminal's Common\Files folder.
+// Call from OnTester(). Writes to the terminal's CommonFiles folder.
 void TL_Export(const string filename)
   {
    int h = FileOpen(filename, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_COMMON, ',');
@@ -162,7 +167,8 @@ void TL_Export(const string filename)
      }
    FileWrite(h, "time", "symbol", "direction", "atr_rel", "dist_fast", "trend",
              "slope", "rsi", "spread_atr", "hour", "weekday", "dist_sma200", "stoch_k", "stoch_d", "bb_pctb", "bb_width",
-             "macd_hist", "adx", "di_diff", "cci", "dist_vwap", "exit_time", "net_profit", "win", "feature_version");
+             "macd_hist", "adx", "di_diff", "cci", "dist_vwap", "exit_time", "net_profit", "win", "feature_version",
+             "position_id", "initial_risk");
 
    for(int i = 0; i < ArraySize(tl_rows); i++)
      {
@@ -202,7 +208,9 @@ void TL_Export(const string filename)
                 DoubleToString(tl_rows[i].f[14], 2), DoubleToString(tl_rows[i].f[15], 2),
                 DoubleToString(tl_rows[i].f[16], 2), DoubleToString(tl_rows[i].f[17], 5),
                 TimeToString(exitTime, TIME_DATE | TIME_SECONDS),
-                DoubleToString(net, 2), net > 0 ? 1 : 0, TL_FEATURE_VERSION);
+                DoubleToString(net, 2), net > 0 ? 1 : 0, TL_FEATURE_VERSION,
+                (string)tl_rows[i].posId,
+                tl_rows[i].risk > 0.0 ? DoubleToString(tl_rows[i].risk, 2) : "");
      }
    FileClose(h);
   }

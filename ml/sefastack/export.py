@@ -1,7 +1,8 @@
-"""ONNX export (no ZipMap), parity verification, metadata and MQL5 config.
+"""Model export: native tree file + metadata + MQL5 config (plus best-effort ONNX).
 
-The shipped model is converted once and verified against LightGBM on every test
-row. Download is blocked if any probability differs by more than 1e-5.
+The shipped model is the native LightGBM tree file (MT5 cannot load LightGBM via
+ONNX). ONNX is exported only as a Python-side diagnostic; its parity vs LightGBM
+is recorded but never blocks the download.
 """
 
 from __future__ import annotations
@@ -298,24 +299,23 @@ def export(
     verdict_label: str,
 ) -> Dict[str, object]:
     os.makedirs(out_dir, exist_ok=True)
-    onx = convert_model(model, features)
-    io = introspect_onnx(onx)
 
-    from onnx import save as onnx_save
+    # The shipped model is the native tree file (written below). ONNX is only a
+    # Python-side diagnostic, so its parity is recorded but never blocks.
+    parity_ok = True
+    max_diff = 0.0
+    io: Dict[str, object] = {"inputs": [], "outputs": []}
+    try:
+        onx = convert_model(model, features)
+        io = introspect_onnx(onx)
+        from onnx import save as onnx_save
 
-    tmp_path = os.path.join(out_dir, ".model.tmp.onnx")
-    onnx_save(onx, tmp_path)
-
-    max_diff = verify_parity(model, features, test_df, tmp_path)
-    if max_diff > PARITY_TOLERANCE:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        return {"parity_ok": False, "max_abs_diff": max_diff, "tolerance": PARITY_TOLERANCE}
-
-    final_path = os.path.join(out_dir, "model.onnx")
-    os.replace(tmp_path, final_path)
+        model_path = os.path.join(out_dir, "model.onnx")
+        onnx_save(onx, model_path)
+        max_diff = verify_parity(model, features, test_df, model_path)
+        parity_ok = max_diff <= PARITY_TOLERANCE
+    except Exception:  # noqa: BLE001
+        parity_ok = False
 
     metadata = build_metadata(features, threshold, symbol, timeframe, seed, data_hash, config, verdict_label, io)
     with open(os.path.join(out_dir, "metadata.json"), "w", encoding="utf-8") as f:
@@ -328,11 +328,11 @@ def export(
     tree_path = dump_trees(model, os.path.join(out_dir, tree_filename(symbol, timeframe)))
 
     return {
-        "parity_ok": True,
+        "parity_ok": parity_ok,
         "max_abs_diff": max_diff,
         "tolerance": PARITY_TOLERANCE,
         "paths": {
-            "model": final_path,
+            "model": os.path.join(out_dir, "model.onnx"),
             "metadata": os.path.join(out_dir, "metadata.json"),
             "config": os.path.join(out_dir, "TradeFilterConfig.mqh"),
             "trees": tree_path,

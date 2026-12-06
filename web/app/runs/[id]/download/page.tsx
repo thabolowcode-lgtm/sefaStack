@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type ChangeEvent } from "react";
 import Link from "next/link";
+import { Alert, Button, Card, Input, List, Space, Steps, Typography } from "antd";
+import { DownloadOutlined } from "@ant-design/icons";
 import { api, API_URL } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 
@@ -30,12 +32,11 @@ input bool InpUseSefaFilter = true;  // SefaStack take/skip filter
 int OnInit()
   {
    ...
-   if(InpUseSefaFilter && !TF_Init(_Symbol, _Period)) return INIT_FAILED;  // blocks entries on failure
+   if(InpUseSefaFilter && !TF_Init(_Symbol, _Period)) return INIT_FAILED;
    return INIT_SUCCEEDED;
   }
 
-// 4) Gate each new entry with TF_Allow(direction). Replace the placeholder
-//    names with YOUR EA's own signal and open functions:
+// 4) Gate each new entry with TF_Allow(direction):
 void OnNewBar()
   {
    ...
@@ -62,18 +63,11 @@ const STEPS = [
   "Verify in MetaTrader 5",
 ];
 
-export default function DownloadPage({
-  params,
-  searchParams,
-}: {
-  params: { id: string };
-  searchParams: { from?: string };
-}) {
+export default function DownloadPage({ params, searchParams }: { params: { id: string }; searchParams: { from?: string } }) {
   const token = getToken();
   const [dl, setDl] = useState<DownloadResponse | null>(null);
   const [error, setError] = useState("");
   const [step, setStep] = useState(0);
-  const [marks, setMarks] = useState<Record<number, "done" | "skipped">>({});
   const [finished, setFinished] = useState(false);
   const [eaSource, setEaSource] = useState("");
   const [modifying, setModifying] = useState(false);
@@ -90,24 +84,15 @@ export default function DownloadPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (error) return <p className="text-red-600">{error}</p>;
-  if (!dl) return <p className="text-slate-500">Preparing download&hellip;</p>;
+  if (error) return <Alert type="error" message={error} showIcon />;
+  if (!dl) return <div style={{ textAlign: "center", padding: 48 }}>Preparing download…</div>;
 
   const warn = dl.verdict === "no_edge" || dl.verdict === "inconclusive";
-  const treeName = dl.names?.tree ?? "sefastack_model.txt";
+  const treeName = dl.names?.tree ?? "<symbol>_<timeframe>_sefastack_model.txt";
 
-  function advance(mark: "done" | "skipped") {
-    setMarks((m) => ({ ...m, [step]: mark }));
+  function advance() {
     if (step === STEPS.length - 1) setFinished(true);
     else setStep((s) => s + 1);
-  }
-
-  function circleClass(i: number) {
-    const mark = marks[i];
-    if (mark === "done") return "bg-green-600 text-white border-green-600";
-    if (mark === "skipped") return "bg-slate-300 text-white border-slate-300";
-    if (i === step) return "bg-brand-600 text-white border-brand-600";
-    return "bg-white text-slate-500 border-slate-300";
   }
 
   function runModify() {
@@ -116,11 +101,7 @@ export default function DownloadPage({
     setModError("");
     setModResult(null);
     setCopied(false);
-    api<ModifyResult>("/api/runs/" + params.id + "/modify-ea", {
-      method: "POST",
-      token,
-      body: JSON.stringify({ source: eaSource }),
-    })
+    api<ModifyResult>("/api/runs/" + params.id + "/modify-ea", { method: "POST", token, body: JSON.stringify({ source: eaSource }) })
       .then((r) => {
         if (!r.ok) setModError(r.reason || "The model could not modify the EA.");
         else setModResult(r);
@@ -136,7 +117,7 @@ export default function DownloadPage({
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // clipboard may be unavailable (e.g. non-secure context)
+      // clipboard may be unavailable
     }
   }
 
@@ -168,273 +149,173 @@ export default function DownloadPage({
   }
 
   return (
-    <div className="space-y-6">
-      <Link
-        href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}
-        className="text-sm text-brand-600 hover:underline"
-      >
-        &larr; Back
+    <Space direction="vertical" size="large" style={{ width: "100%" }}>
+      <Link href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}>
+        <Button type="link" style={{ paddingLeft: 0 }}>← Back</Button>
       </Link>
 
       {warn && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          <strong>Demo only.</strong> This model&apos;s verdict is {dl.verdict.replace("_", " ")}. It has
-          not shown a reliable edge, so treat it as a demo/testing artifact, not a filter to trade live.
-        </div>
+        <Alert
+          type="warning"
+          showIcon
+          message={"Demo only. This model's verdict is " + dl.verdict.replace("_", " ") + "."}
+          description="It has not shown a reliable edge, so treat it as a demo/testing artifact, not a filter to trade live."
+        />
       )}
 
       {finished ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-8 text-center">
-          <div className="text-lg font-semibold text-green-800">You&apos;re all set.</div>
-          <p className="mt-2 text-sm text-green-700">
-            The filter is installed and wired up. Run a backtest and compare a few sampled trades
-            against Python to confirm parity.
-          </p>
-          <Link
-            href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}
-            className="mt-4 inline-block rounded-lg bg-brand-600 px-4 py-2 text-sm text-white hover:bg-brand-700"
-          >
-            Back to project
-          </Link>
-        </div>
-      ) : (
-        <div className="rounded-lg border border-slate-200 bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold">
-              Step {step + 1} of {STEPS.length}: {STEPS[step]}
-            </h2>
-            <ol className="flex items-center">
-              {STEPS.map((t, i) => (
-                <li key={t} className="flex items-center">
-                  <button
-                    onClick={() => setStep(i)}
-                    title={t}
-                    aria-label={"Go to step " + (i + 1) + ": " + t}
-                    className={
-                      "flex h-7 w-7 items-center justify-center rounded-full border text-xs font-medium transition " +
-                      circleClass(i)
-                    }
-                  >
-                    {marks[i] === "done" ? "✓" : marks[i] === "skipped" ? "–" : i + 1}
-                  </button>
-                  {i < STEPS.length - 1 && <span className="mx-1 h-px w-4 bg-slate-300" />}
-                </li>
-              ))}
-            </ol>
+        <Card>
+          <div style={{ textAlign: "center", padding: 24 }}>
+            <Typography.Title level={4}>You&apos;re all set.</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              The filter is installed and wired up. Run a backtest and compare a few sampled trades against Python to confirm parity.
+            </Typography.Paragraph>
+            <Link href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}>
+              <Button type="primary">Back to project</Button>
+            </Link>
           </div>
-
-          <div className="mt-5">
+        </Card>
+      ) : (
+        <Card>
+          <Steps size="small" current={step} onChange={(i) => setStep(i)} items={STEPS.map((t) => ({ title: t }))} style={{ marginBottom: 20 }} />
+          <Typography.Title level={5} style={{ marginTop: 0 }}>
+            Step {step + 1} of {STEPS.length}: {STEPS[step]}
+          </Typography.Title>
+          <div>
             {step === 0 && (
-              <div>
-                <p className="text-sm text-slate-600">
-                  Download the artifacts. <code>{treeName}</code> is the filter that MT5 loads;
-                  <code>model.onnx</code> is only for a Python-side parity check. You&apos;ll also need{" "}
-                  <code>TradeFilter.mqh</code> and <code>TradeLogger.mqh</code> (v4) from the repo&apos;s{" "}
-                  <code>mql5/</code> folder.
-                </p>
-                <ul className="mt-3 space-y-2">
-                  {Object.entries(dl.urls).map(([k, url]) => (
-                    <li key={k}>
-                      <a
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
-                      >
-                        Download {dl.names?.[k] ?? k}
-                        {FILE_DESC[k] ? " (" + FILE_DESC[k] + ")" : ""}
+              <Space direction="vertical" size="small">
+                <Typography.Paragraph type="secondary">
+                  Download the artifacts. <code>{treeName}</code> is the filter that MT5 loads; <code>model.onnx</code> is only for a Python-side parity check. You&apos;ll also need <code>TradeFilter.mqh</code> and <code>TradeLogger.mqh</code> (v5).
+                </Typography.Paragraph>
+                <List
+                  dataSource={Object.entries(dl.urls)}
+                  renderItem={([k, url]) => (
+                    <List.Item>
+                      <a href={url} target="_blank" rel="noreferrer">
+                        <Button icon={<DownloadOutlined />}>
+                          Download {dl.names?.[k] ?? k}
+                          {FILE_DESC[k] ? " (" + FILE_DESC[k] + ")" : ""}
+                        </Button>
                       </a>
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-3 text-xs text-slate-400">
+                    </List.Item>
+                  )}
+                />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   Links expire in {Math.round(dl.expires_in / 60)} minutes.
-                </p>
-              </div>
+                </Typography.Text>
+              </Space>
             )}
 
             {step === 1 && (
-              <div className="space-y-3 text-sm text-slate-700">
-                <p>
-                  Copy <code>{treeName}</code> into the terminal&apos;s <strong>Common &rarr; Files</strong>{" "}
-                  folder so it works both live and in the Strategy Tester.
-                </p>
-                <ol className="list-decimal space-y-1 pl-5">
-                  <li>In MT5, open <strong>File &rarr; Open Data Folder</strong>.</li>
-                  <li>
-                    Go up to the <strong>Common</strong> folder, then into <strong>Files</strong>.
-                  </li>
-                  <li>
-                    Paste <code>{treeName}</code> there &mdash; this is the file{" "}
-                    <code>TradeFilter.mqh</code> loads at init.
-                  </li>
-                </ol>
-              </div>
+              <ol style={{ paddingLeft: 20 }}>
+                <li>Copy <code>{treeName}</code> into the terminal&apos;s <strong>Common → Files</strong> folder so it works both live and in the Strategy Tester.</li>
+                <li>In MT5, open <strong>File → Open Data Folder</strong>.</li>
+                <li>Go up to the <strong>Common</strong> folder, then into <strong>Files</strong>.</li>
+                <li>Paste <code>{treeName}</code> there — this is the file <code>TradeFilter.mqh</code> loads at init.</li>
+              </ol>
             )}
 
             {step === 2 && (
-              <div className="space-y-3 text-sm text-slate-700">
-                <p>
-                  Download these and copy them into <strong>MQL5 &rarr; Include</strong>:
-                </p>
-                <ul className="space-y-2">
-                  <li>
-                    <a
-                      href={API_URL + "/api/mql5/TradeFilter.mqh"}
-                      className="inline-flex items-center rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
-                    >
-                      Download TradeFilter.mqh
-                    </a>
-                  </li>
-                  <li>
-                    <a
-                      href={API_URL + "/api/mql5/TradeLogger.mqh"}
-                      className="inline-flex items-center rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-brand-600 hover:bg-slate-50"
-                    >
-                      Download TradeLogger.mqh
-                    </a>
-                  </li>
-                  <li>
-                    <code>TradeFilterConfig.mqh</code> &mdash; the generated one you downloaded in the
-                    first step.
-                  </li>
-                </ul>
-                <p className="text-xs text-slate-500">
+              <Space direction="vertical" size="small">
+                <Typography.Paragraph>Download these and copy them into <strong>MQL5 → Include</strong>:</Typography.Paragraph>
+                <Space wrap>
+                  <a href={API_URL + "/api/mql5/TradeFilter.mqh"}><Button icon={<DownloadOutlined />}>TradeFilter.mqh</Button></a>
+                  <a href={API_URL + "/api/mql5/TradeLogger.mqh"}><Button icon={<DownloadOutlined />}>TradeLogger.mqh</Button></a>
+                </Space>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  <code>TradeFilterConfig.mqh</code> — the generated one you downloaded in the first step.
+                </Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   The filter reuses the logger&apos;s feature function, so both must be present.
-                </p>
-              </div>
+                </Typography.Text>
+              </Space>
             )}
 
             {step === 3 && (
-              <div className="space-y-3 text-sm text-slate-700">
-                <p>
-                  Paste your Expert Advisor&apos;s <code>.mq5</code> source below and SefaStack will
-                  wire the filter in for you (via sefaAI). Review the output, replace your
-                  EA file with it, then recompile. The filter only gates new entries &mdash; it never
-                  touches exits or stops.
-                </p>
-                <p className="text-xs text-slate-400">
-                  Your EA source is sent to sefaAI for this step &mdash; don&apos;t paste code you must
-                  keep private.
-                </p>
+              <Space direction="vertical" size="small" style={{ width: "100%" }}>
+                <Typography.Paragraph>
+                  Paste your Expert Advisor&apos;s <code>.mq5</code> source below and SefaStack will wire the filter in for you (via sefaAI). Review the output, replace your EA file with it, then recompile. The filter only gates new entries — it never touches exits or stops.
+                </Typography.Paragraph>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Your EA source is sent to sefaAI for this step — don&apos;t paste code you must keep private.
+                </Typography.Text>
 
-                <textarea
+                <Input.TextArea
                   value={eaSource}
                   onChange={(e) => setEaSource(e.target.value)}
                   spellCheck={false}
-                  placeholder={"// paste your full .mq5 Expert Advisor source here..."}
-                  className="h-64 w-full rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-100"
+                  placeholder="// paste your full .mq5 Expert Advisor source here..."
+                  style={{ minHeight: 240, fontFamily: "monospace", fontSize: 12 }}
                 />
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white">
-                    <input type="file" accept=".mq5" className="hidden" onChange={handleFile} />
-                    Or upload an .mq5 file
+                <Space wrap>
+                  <label>
+                    <input type="file" accept=".mq5" onChange={handleFile} style={{ display: "none" }} />
+                    <Button>Or upload an .mq5 file</Button>
                   </label>
-                  {fileName && <span className="text-xs text-slate-400">{fileName}</span>}
-                </div>
+                  {fileName && <Typography.Text type="secondary">{fileName}</Typography.Text>}
+                </Space>
 
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={runModify}
-                    disabled={modifying || !eaSource.trim()}
-                    className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
+                <Space>
+                  <Button type="primary" onClick={runModify} loading={modifying} disabled={!eaSource.trim()}>
                     {modifying ? "Modifying your EA…" : "Wire the filter into my EA"}
-                  </button>
-                  {modifying && (
-                    <span className="text-xs text-slate-400">Calling sefaAI, this can take ~30s…</span>
-                  )}
-                </div>
+                  </Button>
+                  {modifying && <Typography.Text type="secondary">Calling sefaAI, this can take ~30s…</Typography.Text>}
+                </Space>
 
-                {modError && (
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-                    <strong>Couldn&apos;t modify your EA:</strong> {modError}
-                  </div>
-                )}
+                {modError && <Alert type="error" showIcon message={"Couldn't modify your EA: " + modError} />}
 
                 {modResult && (
-                  <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
+                  <Space direction="vertical" size="small" style={{ width: "100%" }}>
                     {modResult.summary && (
-                      <p className="text-xs text-slate-600">
-                        <strong>What changed:</strong> {modResult.summary}
-                      </p>
+                      <Typography.Text type="secondary"><strong>What changed:</strong> {modResult.summary}</Typography.Text>
                     )}
                     {modResult.warnings && modResult.warnings.length > 0 && (
-                      <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700">
-                        {modResult.warnings.map((w, i) => (
-                          <li key={i}>{w}</li>
-                        ))}
+                      <ul style={{ margin: 0, paddingLeft: 20, color: "#d48806" }}>
+                        {modResult.warnings.map((w, i) => <li key={i}>{w}</li>)}
                       </ul>
                     )}
-                    <pre className="max-h-96 overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+                    <pre style={{ maxHeight: 384, overflow: "auto", background: "rgba(0,0,0,0.04)", padding: 12, borderRadius: 8, fontSize: 12 }}>
                       {modResult.code}
                     </pre>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={copyCode}
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white"
-                      >
-                        {copied ? "Copied ✓" : "Copy code"}
-                      </button>
-                      <button
-                        onClick={downloadCode}
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white"
-                      >
-                        Download .mq5
-                      </button>
-                    </div>
-                  </div>
+                    <Space>
+                      <Button onClick={copyCode}>{copied ? "Copied ✓" : "Copy code"}</Button>
+                      <Button onClick={downloadCode}>Download .mq5</Button>
+                    </Space>
+                  </Space>
                 )}
 
-                <details className="text-xs text-slate-400">
-                  <summary className="cursor-pointer">Prefer to wire it by hand? Show the reference.</summary>
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+                <details>
+                  <summary style={{ cursor: "pointer", color: "rgba(0,0,0,0.45)", fontSize: 12 }}>
+                    Prefer to wire it by hand? Show the reference.
+                  </summary>
+                  <pre style={{ marginTop: 8, overflowX: "auto", background: "rgba(0,0,0,0.04)", padding: 12, borderRadius: 8, fontSize: 12 }}>
                     {WIRING_CODE}
                   </pre>
                 </details>
-              </div>
+              </Space>
             )}
 
             {step === 4 && (
-              <div className="space-y-3 text-sm text-slate-700">
-                <ol className="list-decimal space-y-2 pl-5">
-                  <li>
-                    Open each <code>.mqh</code> in MetaEditor and press F7 &mdash; all must compile with
-                    zero errors and zero warnings.
-                  </li>
-                  <li>
-                    Run a backtest with the filter enabled and compare a few sampled trades&apos;
-                    features and scores against Python (onnxruntime) &mdash; expect &lt; 1e-4.
-                  </li>
-                  <li>
-                    If scores match, the filter is ready. If not, check the symbol, timeframe and
-                    feature version in <code>TradeFilterConfig.mqh</code>.
-                  </li>
+              <Space direction="vertical" size="small">
+                <ol style={{ paddingLeft: 20 }}>
+                  <li>Open each <code>.mqh</code> in MetaEditor and press F7 — all must compile with zero errors and zero warnings.</li>
+                  <li>Run a backtest with the filter enabled and compare a few sampled trades&apos; features and scores against Python (LightGBM) — expect &lt; 1e-4.</li>
+                  <li>If scores match, the filter is ready. If not, check the symbol, timeframe and feature version in <code>TradeFilterConfig.mqh</code>.</li>
                 </ol>
-                <p className="text-xs text-slate-500">
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   SefaStack could not run MetaTrader 5, so these two checks are manual.
-                </p>
-              </div>
+                </Typography.Text>
+              </Space>
             )}
           </div>
 
-          <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4">
-            <button
-              onClick={() => advance("skipped")}
-              className="rounded-lg px-3 py-2 text-sm text-slate-500 hover:bg-slate-50 hover:text-slate-700"
-            >
-              Skip this step
-            </button>
-            <button
-              onClick={() => advance("done")}
-              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
-            >
-              {step === STEPS.length - 1 ? "Finish" : "Mark done & continue"}
-            </button>
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 24, paddingTop: 16, borderTop: "1px solid rgba(5,5,5,0.06)" }}>
+            <Button type="text" onClick={advance}>Skip this step</Button>
+            <Button type="primary" onClick={advance}>{step === STEPS.length - 1 ? "Finish" : "Mark done & continue"}</Button>
           </div>
-        </div>
+        </Card>
       )}
-    </div>
+    </Space>
   );
 }

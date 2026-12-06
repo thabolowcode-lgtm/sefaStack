@@ -39,6 +39,8 @@ def _random_csv(path, n=900, seed=0):
     )
     df["net_profit"] = np.where(df["win"] == 1, 30.0 + np.abs(rng.normal(0, 3, n)), -(25.0 + np.abs(rng.normal(0, 3, n))))
     df["feature_version"] = C.FEATURE_VERSION
+    df["position_id"] = np.arange(n, dtype=np.int64)
+    df["initial_risk"] = np.round(rng.uniform(5.0, 60.0, n), 2)
     df = df[C.COLUMNS]
     df["time"] = df["time"].dt.strftime(C.TIME_FORMAT)
     df["exit_time"] = df["exit_time"].dt.strftime(C.TIME_FORMAT)

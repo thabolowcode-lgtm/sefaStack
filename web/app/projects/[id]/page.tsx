@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Alert, Button, Card, Empty, List, Progress, Space, Typography } from "antd";
+import { EditOutlined, UploadOutlined, ExperimentOutlined, DeleteOutlined, ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import { api } from "@/lib/api";
 import { useToken } from "@/lib/useToken";
 import { useRunWatcher } from "@/lib/runWatcher";
@@ -71,11 +73,7 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
     setBusy(true);
     setError("");
     try {
-      const p = await api<Project>("/api/projects/" + params.id, {
-        method: "PATCH",
-        token,
-        body: JSON.stringify(values),
-      });
+      const p = await api<Project>("/api/projects/" + params.id, { method: "PATCH", token, body: JSON.stringify(values) });
       setProject(p);
       setEditing(false);
     } catch (e) {
@@ -98,194 +96,175 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
     }
   }
 
-  if (token === undefined) return <p className="py-16 text-center">Loading&hellip;</p>;
+  if (token === undefined) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
   if (token === null)
     return (
-      <p className="py-16 text-center">
-        Please <Link href="/login" className="text-brand-600">sign in</Link> to continue.
-      </p>
+      <Typography.Paragraph style={{ textAlign: "center", padding: 48 }}>
+        Please <Link href="/login">sign in</Link> to continue.
+      </Typography.Paragraph>
     );
-  if (loadError) return <p className="text-red-600">{loadError}</p>;
-  if (!project) return <p className="py-16 text-center">Loading&hellip;</p>;
+  if (loadError) return <Alert type="error" message={loadError} showIcon />;
+  if (!project) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
 
   const sortedRuns = [...runs].sort((a, b) => (b.created_at < a.created_at ? -1 : 1));
+  const hasActiveRun = runs.some((r) => r.status === "queued" || r.status === "training");
 
   return (
-    <div className="space-y-8">
+    <Space direction="vertical" size="large" style={{ width: "100%" }}>
       <div>
-        <Link href="/projects" className="text-sm text-brand-600 hover:underline">
-          &larr; Projects
+        <Link href="/projects">
+          <Button type="link" icon={<ArrowLeftOutlined />} style={{ paddingLeft: 0 }}>
+            Strategies
+          </Button>
         </Link>
-        <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
           <div>
-            <h1 className="text-2xl font-semibold">{project.name}</h1>
-            {project.description && (
-              <p className="mt-1 max-w-xl text-sm text-slate-600">{project.description}</p>
-            )}
-            <p className="text-sm text-slate-500">
-              {project.symbol} &middot; {project.timeframe}
-            </p>
+            <Typography.Title level={4} style={{ margin: "0 0 4px" }}>
+              {project.name}
+            </Typography.Title>
+            {project.description && <Typography.Paragraph type="secondary" style={{ maxWidth: 560, marginBottom: 4 }}>{project.description}</Typography.Paragraph>}
+            <Typography.Text type="secondary">
+              {project.symbol} · {project.timeframe}
+            </Typography.Text>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => {
-                setError("");
-                setEditing(true);
-              }}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50"
-            >
+          <Space wrap>
+            <Button icon={<EditOutlined />} onClick={() => { setError(""); setEditing(true); }}>
               Edit
-            </button>
-            <button
-              onClick={() => setUploading(true)}
-              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
-            >
+            </Button>
+            <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploading(true)}>
               Upload logger CSV
-            </button>
-            <Link
-              href={"/projects/" + project.id + "/experiments"}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-50"
-            >
-              Run another test
+            </Button>
+            <Link href={"/projects/" + project.id + "/experiments"}>
+              <Button icon={<ExperimentOutlined />}>Run another test</Button>
             </Link>
-            <button
-              onClick={() => setConfirmingDelete(true)}
-              className="rounded-lg px-3 py-2 text-sm text-red-600 hover:bg-red-50"
-            >
+            <Button danger type="text" icon={<DeleteOutlined />} onClick={() => setConfirmingDelete(true)}>
               Delete
-            </button>
-          </div>
+            </Button>
+          </Space>
         </div>
       </div>
 
-      <section>
-        <h2 className="text-lg font-medium">Past runs</h2>
+      <Card
+        title="Past runs"
+        extra={
+          <Button icon={<ReloadOutlined />} onClick={load}>
+            Refresh
+          </Button>
+        }
+      >
         {sortedRuns.length === 0 ? (
-          <p className="mt-2 rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
-            No runs yet. Upload a logger CSV to train your first filter.
-          </p>
+          <Empty description="No runs yet. Upload a logger CSV to train your first filter." />
         ) : (
-          <ul className="mt-3 space-y-2">
-            {sortedRuns.map((r) => (
-              <li key={r.id} className="rounded-lg border border-slate-200 bg-white p-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
+          <List
+            dataSource={sortedRuns}
+            renderItem={(r) => (
+              <List.Item
+                extra={
+                  <Space>
+                    <Button onClick={() => setLogRun(r)}>Log</Button>
+                    {r.status === "ready" && (
+                      <Link href={"/runs/" + r.id + "/report?from=" + project.id}>
+                        <Button>Report</Button>
+                      </Link>
+                    )}
+                    {r.status === "ready" && (
+                      <Link href={"/runs/" + r.id + "/download?from=" + project.id}>
+                        <Button type="primary">Download</Button>
+                      </Link>
+                    )}
+                  </Space>
+                }
+              >
+                <List.Item.Meta
+                  title={
+                    <>
                       <StatusBadge status={r.status} />
-                      {r.verdict && (
-                        <span className="text-sm font-medium capitalize">
-                          {r.verdict.replace("_", " ")}
-                        </span>
+                      {r.verdict && <span style={{ marginLeft: 8, textTransform: "capitalize" }}>{r.verdict.replace("_", " ")}</span>}
+                      <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>seed {r.seed}</span>
+                    </>
+                  }
+                  description={
+                    <>
+                      <div>
+                        {r.expectancy != null && <span><strong>expectancy</strong> {r.expectancy.toFixed(2)}</span>}
+                        {r.net_profit != null && <span style={{ marginLeft: 8 }}><strong>net</strong> {r.net_profit.toFixed(2)}</span>}
+                        {r.n_kept != null && <span style={{ marginLeft: 8 }}>{r.n_kept} <strong>trades kept</strong></span>}
+                      </div>
+                      <div>{new Date(r.created_at).toLocaleString()}</div>
+                      {r.notes && <div style={{ marginTop: 4, fontStyle: "italic" }}>{r.notes}</div>}
+                      {(r.status === "queued" || r.status === "training") && (
+                        <Progress size="small" style={{ maxWidth: 240, marginTop: 8 }} />
                       )}
-                      <span className="text-xs text-slate-400">seed {r.seed}</span>
-                    </div>
-                    <div className="mt-1 text-sm text-slate-600">
-                      {r.expectancy != null ? "expectancy " + r.expectancy.toFixed(2) : ""}
-                      {r.net_profit != null ? " &middot; net " + r.net_profit.toFixed(2) : ""}
-                      {r.n_kept != null ? " &middot; " + r.n_kept + " trades kept" : ""}
-                    </div>
-                    <div className="text-xs text-slate-400">
-                      {new Date(r.created_at).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    <button
-                      onClick={() => setLogRun(r)}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50"
-                    >
-                      Log
-                    </button>
-                    {r.status === "ready" && (
-                      <Link
-                        href={"/runs/" + r.id + "/report?from=" + project.id}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50"
-                      >
-                        Report
-                      </Link>
-                    )}
-                    {r.status === "ready" && (
-                      <Link
-                        href={"/runs/" + r.id + "/download?from=" + project.id}
-                        className="rounded-lg bg-brand-600 px-3 py-1.5 text-sm text-white hover:bg-brand-700"
-                      >
-                        Download
-                      </Link>
-                    )}
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
+                    </>
+                  }
+                />
+              </List.Item>
+            )}
+          />
         )}
-      </section>
+      </Card>
 
       {datasets.length > 0 && (
-        <section>
-          <h2 className="text-lg font-medium">Uploads</h2>
-          <ul className="mt-3 space-y-2">
-            {datasets.map((d) => (
-              <li key={d.id} className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div>
-                      <span className="font-medium">{d.filename}</span>
-                      <span className="ml-2 text-slate-500">
-                        {d.n_trades != null ? d.n_trades + " trades" : ""}
-                      </span>
-                    </div>
-                    {d.description && (
-                      <div className="mt-1 text-xs text-slate-500">{d.description}</div>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3">
+        <Card title="Uploads">
+          <List
+            dataSource={datasets}
+            renderItem={(d) => (
+              <List.Item
+                extra={
+                  <Space>
                     <StatusBadge status={d.status} />
                     {d.status === "ready" && (
-                      <Link
-                        href={"/projects/" + project.id + "/experiments?dataset=" + d.id}
-                        className="rounded-lg border border-brand-600 px-3 py-1.5 text-sm font-medium text-brand-600 hover:bg-brand-50"
-                      >
-                        Run test
+                      <Link href={"/projects/" + project.id + "/experiments?dataset=" + d.id}>
+                        <Button type="primary" ghost>
+                          {hasActiveRun ? "Add to test queue" : "Run test"}
+                        </Button>
                       </Link>
                     )}
-                    <span className="text-xs text-slate-400">{new Date(d.created_at).toLocaleString()}</span>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+                  </Space>
+                }
+              >
+                <List.Item.Meta
+                  title={
+                    <>
+                      <strong>{d.filename}</strong>
+                      <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)" }}>
+                        {d.n_trades != null ? d.n_trades + " trades" : ""}
+                      </span>
+                    </>
+                  }
+                  description={
+                    <>
+                      {d.description && <div>{d.description}</div>}
+                      <div>{new Date(d.created_at).toLocaleString()}</div>
+                    </>
+                  }
+                />
+              </List.Item>
+            )}
+          />
+        </Card>
       )}
 
-      <Modal open={editing} onClose={() => setEditing(false)} title="Edit project">
+      <Modal open={editing} onClose={() => setEditing(false)} title="Edit strategy">
         <ProjectForm
           initial={{ name: project.name, description: project.description ?? "", symbol: project.symbol, timeframe: project.timeframe }}
           submitLabel="Save changes"
           busy={busy}
           onSubmit={updateProject}
         />
-        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+        {error && <Alert type="error" message={error} showIcon style={{ marginTop: 12 }} />}
       </Modal>
 
-      <Modal open={confirmingDelete} onClose={() => setConfirmingDelete(false)} title="Delete project?">
-        <p className="text-sm text-slate-600">
-          This permanently deletes &ldquo;{project.name}&rdquo; and all of its datasets, runs and
-          models. This cannot be undone.
-        </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            onClick={() => setConfirmingDelete(false)}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={deleteProject}
-            disabled={busy}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm text-white hover:bg-red-700 disabled:opacity-50"
-          >
+      <Modal open={confirmingDelete} onClose={() => setConfirmingDelete(false)} title="Delete strategy?">
+        <Typography.Paragraph type="secondary">
+          This permanently deletes “{project.name}” and all of its datasets, runs and models. This cannot be undone.
+        </Typography.Paragraph>
+        <Space style={{ display: "flex", justifyContent: "flex-end" }}>
+          <Button onClick={() => setConfirmingDelete(false)}>Cancel</Button>
+          <Button danger type="primary" onClick={deleteProject} loading={busy}>
             {busy ? "Deleting..." : "Delete project"}
-          </button>
-        </div>
+          </Button>
+        </Space>
       </Modal>
 
       <RunLogModal run={logRun} onClose={() => setLogRun(null)} />
@@ -294,8 +273,10 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
         open={uploading}
         onClose={() => setUploading(false)}
         projectId={project.id}
+        projectName={project.name}
+        existingFilenames={datasets.map((d) => d.filename)}
         onUploaded={load}
       />
-    </div>
+    </Space>
   );
 }

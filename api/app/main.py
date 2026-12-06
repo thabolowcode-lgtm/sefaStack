@@ -9,13 +9,13 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from .auth import get_current_user
 from .config import settings
-from .deepseek import modify_ea, modify_ea_logger
+from .deepseek import generate_insights, modify_ea, modify_ea_logger
 from .queue import enqueue_training
-from .schemas import DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, ValidationOut
+from .schemas import DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, InsightResponse, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, SetMergeRequest, ValidationOut
 from .security import modify_limiter, run_limiter, upload_limiter
 from .store import SupabaseStore
 
@@ -52,6 +52,7 @@ def _project_out(row: dict) -> ProjectOut:
 def _dataset_out(row: dict) -> DatasetOut:
     return DatasetOut(
         id=row["id"],
+        project_id=row["project_id"],
         filename=row["filename"],
         description=row.get("description"),
         status=row.get("status", "uploaded"),
@@ -79,8 +80,40 @@ def _run_out(row: dict) -> RunOut:
         contaminated=row.get("contaminated", False),
         error=row.get("error"),
         notes=row.get("notes"),
+        insight=row.get("insight"),
         created_at=str(row.get("created_at", "")),
     )
+
+
+def _insight_summary(row: dict, report: dict) -> Dict[str, object]:
+    """Build a compact summary of a run for the sefaAI insight generator."""
+    ft = report.get("final_test", {})
+    sel = ft.get("selected", {})
+    unf = ft.get("unfiltered", {})
+    sel_model = sel.get("model", {})
+    sel_metrics = sel_model.get("metrics", {})
+
+    def _metrics(m: dict) -> Dict[str, object]:
+        return {
+            "trades": m.get("trades"),
+            "win_rate": m.get("win_rate"),
+            "net_profit": m.get("net_profit"),
+            "expectancy": m.get("expectancy"),
+            "profit_factor": m.get("profit_factor"),
+            "max_drawdown": m.get("max_drawdown"),
+        }
+
+    return {
+        "symbol": report.get("symbol"),
+        "timeframe": report.get("timeframe"),
+        "groups": sel_model.get("groups"),
+        "threshold": sel_model.get("threshold"),
+        "n_kept": sel_model.get("n_kept"),
+        "verdict": sel.get("verdict", {}).get("label"),
+        "unfiltered": _metrics(unf),
+        "filtered": _metrics(sel_metrics),
+        "feature_importance": (sel.get("feature_importance") or [])[:10],
+    }
 
 
 @app.get("/health", response_model=HealthOut)
@@ -279,18 +312,19 @@ async def create_run(
             raise HTTPException(404, "No ready dataset for this project.")
         ds = ready[0]
     run_id = str(uuid4())
-    row = await store.create_run(
-        {
-            "id": run_id,
-            "project_id": project_id,
-            "dataset_id": ds["id"],
-            "user_id": user["id"],
-            "seed": body.seed,
-            "groups": body.groups,
-            "timeframe": body.timeframe,
-            "status": "queued",
-        }
-    )
+    run_row = {
+        "id": run_id,
+        "project_id": project_id,
+        "dataset_id": ds["id"],
+        "user_id": user["id"],
+        "seed": body.seed,
+        "groups": body.groups,
+        "timeframe": body.timeframe,
+        "status": "queued",
+    }
+    if body.notes:
+        run_row["notes"] = body.notes
+    row = await store.create_run(run_row)
     enqueue_training(run_id, ds["storage_path"])
     return _run_out(row)
 
@@ -298,6 +332,18 @@ async def create_run(
 @app.get("/api/projects/{project_id}/runs", response_model=List[RunOut])
 async def list_runs(project_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[RunOut]:
     rows = await store.list_runs(project_id)
+    return [_run_out(r) for r in rows]
+
+
+@app.get("/api/datasets", response_model=List[DatasetOut])
+async def list_all_datasets(user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[DatasetOut]:
+    rows = await store.list_all_datasets(user["id"])
+    return [_dataset_out(r) for r in rows]
+
+
+@app.get("/api/runs", response_model=List[RunOut])
+async def list_all_runs(user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> List[RunOut]:
+    rows = await store.list_all_runs(user["id"])
     return [_run_out(r) for r in rows]
 
 
@@ -329,6 +375,101 @@ async def run_report(run_id: str, user: dict = Depends(get_current_user), store:
     if not row.get("report"):
         raise HTTPException(409, "Report not ready.")
     return row["report"]
+
+
+@app.post("/api/runs/{run_id}/insights", response_model=InsightResponse)
+async def run_insights(
+    run_id: str,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> InsightResponse:
+    """Generate (once) and return the cached sefaAI insight report."""
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if not row.get("report"):
+        raise HTTPException(409, "Report not ready.")
+    if row.get("insight"):
+        return InsightResponse(ok=True, insight=row["insight"])
+    if not modify_limiter.allow(user["id"]):
+        raise HTTPException(429, "Insight generation rate limit reached. Try again later.")
+
+    result = await generate_insights(_insight_summary(row, report=row["report"]))
+    if result.get("ok"):
+        try:
+            await store.update_run(run_id, {"insight": result["insight"]})
+        except Exception as exc:  # pragma: no cover - column may be missing until migration 000006
+            result = {**result, "reason": "Insight generated but could not be cached: " + str(exc)}
+    return InsightResponse(**result)
+
+
+@app.get("/api/runs/{run_id}/insights", response_model=InsightResponse)
+async def get_run_insights(
+    run_id: str,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> InsightResponse:
+    """Return the cached sefaAI insight (if it was already generated)."""
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if row.get("insight"):
+        return InsightResponse(ok=True, insight=row["insight"])
+    return InsightResponse(ok=False)
+
+
+def _rules_from_report(report: dict):
+    from sefastack.rules import Rule
+
+    apply_results = report.get("apply_results") or {}
+    out = []
+    for d in apply_results.get("rules", []):
+        out.append(
+            Rule(
+                feature=d["feature"],
+                direction=int(d["direction"]),
+                operator=d["operator"],
+                threshold=float(d["threshold"]),
+            )
+        )
+    return out
+
+
+@app.get("/api/runs/{run_id}/set")
+async def run_set(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> Response:
+    """Download the simple-rule .set for a completed run."""
+    from sefastack.setfile import rules_to_set
+
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if not row.get("report"):
+        raise HTTPException(409, "Report not ready.")
+    text = rules_to_set(_rules_from_report(row["report"]))
+    return Response(
+        content=text,
+        media_type="text/plain",
+        headers={"Content-Disposition": "attachment; filename=sefastack_rules.set"},
+    )
+
+
+@app.post("/api/runs/{run_id}/set", response_model=dict)
+async def merge_run_set(
+    run_id: str,
+    body: SetMergeRequest,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> dict:
+    """Merge the simple-rule .set into a trader's uploaded .set."""
+    from sefastack.setfile import merge_set
+
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if not row.get("report"):
+        raise HTTPException(409, "Report not ready.")
+    text = merge_set(body.existing_set, _rules_from_report(row["report"]))
+    return {"set": text}
 
 
 @app.get("/api/runs/{run_id}/download")

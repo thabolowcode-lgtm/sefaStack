@@ -2,26 +2,24 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Alert, Button, Form, Input, Typography } from "antd";
 import { createClient } from "@/lib/supabase";
 import { setToken } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [mode, setMode] = useState<"signup" | "signin">("signup");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [mode, setMode] = useState<"signup" | "signin">("signin");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function onFinish(values: { email: string; password: string }) {
     setError("");
     setNotice("");
     setLoading(true);
     const supabase = createClient();
     if (mode === "signin") {
-      const { data, error: err } = await supabase.auth.signInWithPassword({ email, password });
+      const { data, error: err } = await supabase.auth.signInWithPassword(values);
       setLoading(false);
       if (err) {
         setError(err.message);
@@ -29,10 +27,10 @@ export default function LoginPage() {
       }
       if (data.session) {
         setToken(data.session.access_token);
-        router.push("/projects");
+        router.push("/");
       }
     } else {
-      const { data, error: err } = await supabase.auth.signUp({ email, password });
+      const { data, error: err } = await supabase.auth.signUp(values);
       setLoading(false);
       if (err) {
         setError(err.message);
@@ -40,7 +38,7 @@ export default function LoginPage() {
       }
       if (data.session) {
         setToken(data.session.access_token);
-        router.push("/projects");
+        router.push("/");
       } else {
         setNotice("Account created. Check your email to confirm it, then sign in.");
         setMode("signin");
@@ -49,65 +47,44 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="mx-auto max-w-sm py-16">
-      <h1 className="text-2xl font-semibold">
+    <div style={{ maxWidth: 400, margin: "48px auto" }}>
+      <Typography.Title level={3} style={{ marginTop: 0 }}>
         {mode === "signin" ? "Sign in" : "Create your account"}
-      </h1>
-      <form onSubmit={onSubmit} className="mt-6 space-y-4">
-        <div>
-          <label className="block text-sm font-medium text-slate-700">Email</label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            required
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-slate-700">Password</label>
-          <input
-            type="password"
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            required
-          />
-        </div>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        {notice && <p className="text-sm text-green-600">{notice}</p>}
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full rounded-lg bg-brand-600 px-4 py-2 text-white hover:bg-brand-700 disabled:opacity-50"
+      </Typography.Title>
+      <Form layout="vertical" onFinish={onFinish}>
+        <Form.Item
+          label="Email"
+          name="email"
+          rules={[{ required: true, message: "Email is required" }, { type: "email", message: "Enter a valid email" }]}
         >
-          {loading
-            ? mode === "signin"
-              ? "Signing in..."
-              : "Creating account..."
-            : mode === "signin"
-            ? "Sign in"
-            : "Create account"}
-        </button>
-      </form>
-      <p className="mt-4 text-center text-sm text-slate-500">
+          <Input />
+        </Form.Item>
+        <Form.Item
+          label="Password"
+          name="password"
+          rules={[{ required: true, message: "Password is required" }, { min: 6, message: "At least 6 characters" }]}
+        >
+          <Input.Password />
+        </Form.Item>
+        {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
+        {notice && <Alert type="info" message={notice} showIcon style={{ marginBottom: 16 }} />}
+        <Button type="primary" htmlType="submit" loading={loading} block>
+          {mode === "signin" ? "Sign in" : "Create account"}
+        </Button>
+      </Form>
+      <Typography.Paragraph style={{ textAlign: "center", marginTop: 16, color: "rgba(0,0,0,0.45)" }}>
         {mode === "signin" ? (
           <>
             No account?{" "}
-            <button onClick={() => setMode("signup")} className="text-brand-600 hover:underline">
-              Create one
-            </button>
+            <a onClick={() => setMode("signup")}>Create one</a>
           </>
         ) : (
           <>
             Already have an account?{" "}
-            <button onClick={() => setMode("signin")} className="text-brand-600 hover:underline">
-              Sign in
-            </button>
+            <a onClick={() => setMode("signin")}>Sign in</a>
           </>
         )}
-      </p>
+      </Typography.Paragraph>
     </div>
   );
 }

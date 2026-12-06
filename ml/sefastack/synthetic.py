@@ -1,4 +1,4 @@
-"""Generate a realistic sample v4 CSV for demos and tests.
+"""Generate a realistic sample v5 CSV for demos and tests.
 
 The generated edge is modest and honest: a few features weakly drive the win
 probability, so the pipeline can demonstrate either a Pass or an honest
@@ -105,6 +105,8 @@ def generate_sample(
             "net_profit": net_profit,
             "win": win,
             "feature_version": [C.FEATURE_VERSION] * n,
+            "position_id": np.arange(n, dtype=np.int64),
+            "initial_risk": np.round(rng.uniform(5.0, 60.0, n), 2),
         }
     )
 

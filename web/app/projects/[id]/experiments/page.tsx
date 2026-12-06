@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { Alert, Button, Card, Checkbox, Empty, Input, InputNumber, List, Progress, Space, Typography } from "antd";
+import { ArrowLeftOutlined } from "@ant-design/icons";
 import { api } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import { useRunWatcher } from "@/lib/runWatcher";
@@ -29,6 +31,7 @@ export default function ExperimentsPage({
   const [selected, setSelected] = useState<string[]>(GROUPS.map((g) => g.key));
   const [seed, setSeed] = useState(0);
   const [timeframe, setTimeframe] = useState("H1");
+  const [notes, setNotes] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,10 +56,6 @@ export default function ExperimentsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function toggle(key: string) {
-    setSelected((s) => (s.includes(key) ? s.filter((k) => k !== key) : [...s, key]));
-  }
-
   async function startRun() {
     if (!token) return;
     setBusy(true);
@@ -65,7 +64,7 @@ export default function ExperimentsPage({
       const run = await api<Run>("/api/projects/" + params.id + "/runs", {
         method: "POST",
         token,
-        body: JSON.stringify({ seed, groups: selected, timeframe, dataset_id: searchParams.dataset }),
+        body: JSON.stringify({ seed, groups: selected, timeframe, dataset_id: searchParams.dataset, notes: notes.trim() || undefined }),
       });
       watchRun(run.id);
       await load();
@@ -77,98 +76,102 @@ export default function ExperimentsPage({
   }
 
   return (
-    <div>
-      <Link href={"/projects/" + params.id} className="text-sm text-brand-600 hover:underline">
-        &larr; Project
-      </Link>
-      <h1 className="mt-2 text-2xl font-semibold">Experiments</h1>
-      <p className="mt-1 text-sm text-slate-500">
-        Experiments show training and comparison results only. The final test is computed once,
-        when you lock a setup.
-      </p>
-
-      {searchParams.dataset && (
-        <div className="mt-4 rounded-lg border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-700">
-          Running on the selected file. Choose groups below, then start the run.
-        </div>
-      )}
-
-      <div className="mt-5 rounded-lg border border-slate-200 bg-white p-4">
-        <h2 className="font-medium">Feature groups (direction is always included)</h2>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          {GROUPS.map((g) => (
-            <label key={g.key} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={selected.includes(g.key)}
-                onChange={() => toggle(g.key)}
-              />
-              {g.label}
-            </label>
-          ))}
-        </div>
-        <div className="mt-4 flex items-end gap-3">
-          <div>
-            <label className="block text-sm text-slate-600">Seed</label>
-            <input
-              type="number"
-              value={seed}
-              onChange={(e) => setSeed(Number(e.target.value))}
-              className="rounded-lg border border-slate-300 px-3 py-2"
-            />
-          </div>
-          <button
-            onClick={startRun}
-            disabled={busy || selected.length === 0}
-            className="rounded-lg bg-brand-600 px-4 py-2 text-white hover:bg-brand-700 disabled:opacity-50"
-          >
-            Start run
-          </button>
-        </div>
-        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+    <Space direction="vertical" size="large" style={{ width: "100%" }}>
+      <div>
+        <Link href={"/projects/" + params.id}>
+          <Button type="link" icon={<ArrowLeftOutlined />} style={{ paddingLeft: 0 }}>
+            Strategy
+          </Button>
+        </Link>
+        <Typography.Title level={4} style={{ margin: "0 0 4px" }}>
+          Experiments
+        </Typography.Title>
+        <Typography.Text type="secondary">
+          Experiments show training and comparison results only. The final test is computed once, when you lock a setup.
+        </Typography.Text>
       </div>
 
-      <h2 className="mt-6 text-lg font-medium">Runs</h2>
-      <ul className="mt-2 space-y-2">
-        {runs.map((r) => (
-          <li key={r.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-3">
-            <div>
-              <div className="text-sm">
-                status: <span className="font-medium">{r.status}</span>
-                {r.verdict ? " &middot; " + r.verdict : ""}
-              </div>
-              <div className="text-xs text-slate-500">seed {r.seed}</div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setLogRun(r)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm hover:bg-white"
+      {searchParams.dataset && (
+        <Alert type="info" showIcon message="Running on the selected file. Choose groups below, then start the run." />
+      )}
+
+      <Card title="Feature groups (direction is always included)">
+        <Checkbox.Group
+          value={selected}
+          onChange={(vals) => setSelected(vals as string[])}
+          options={GROUPS.map((g) => ({ label: g.label, value: g.key }))}
+          style={{ display: "flex", flexDirection: "column", gap: 4 }}
+        />
+
+        <div style={{ marginTop: 16 }}>
+          <Typography.Text type="secondary" style={{ display: "block", marginBottom: 4 }}>
+            Notes (optional)
+          </Typography.Text>
+          <Input.TextArea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="What is this test?" />
+        </div>
+
+        <Space align="end" style={{ marginTop: 16 }}>
+          <div>
+            <Typography.Text type="secondary" style={{ display: "block", marginBottom: 4 }}>
+              Seed
+            </Typography.Text>
+            <InputNumber value={seed} onChange={(v) => setSeed(Number(v ?? 0))} style={{ width: 120 }} />
+          </div>
+          <Button type="primary" onClick={startRun} loading={busy} disabled={selected.length === 0}>
+            Start run
+          </Button>
+        </Space>
+
+        {error && <Alert type="error" message={error} showIcon style={{ marginTop: 12 }} />}
+      </Card>
+
+      <Card title="Runs">
+        {runs.length === 0 ? (
+          <Empty description="No runs yet." />
+        ) : (
+          <List
+            dataSource={runs}
+            renderItem={(r) => (
+              <List.Item
+                extra={
+                  <Space>
+                    <Button onClick={() => setLogRun(r)}>Log</Button>
+                    {r.status === "ready" && (
+                      <Link href={"/runs/" + r.id + "/report"}>
+                        <Button>View report</Button>
+                      </Link>
+                    )}
+                    {r.status === "ready" && (
+                      <Link href={"/runs/" + r.id + "/download"}>
+                        <Button type="primary">Download</Button>
+                      </Link>
+                    )}
+                  </Space>
+                }
               >
-                Log
-              </button>
-              {r.status === "ready" && (
-                <Link
-                  href={"/runs/" + r.id + "/report"}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm hover:bg-white"
-                >
-                  View report
-                </Link>
-              )}
-              {r.status === "ready" && (
-                <Link
-                  href={"/runs/" + r.id + "/download"}
-                  className="rounded-lg bg-brand-600 px-3 py-1.5 text-sm text-white hover:bg-brand-700"
-                >
-                  Download
-                </Link>
-              )}
-            </div>
-          </li>
-        ))}
-        {runs.length === 0 && <li className="text-sm text-slate-500">No runs yet.</li>}
-      </ul>
+                <List.Item.Meta
+                  title={
+                    <>
+                      <span>status: <strong>{r.status}</strong></span>
+                      {r.verdict && <span style={{ marginLeft: 8 }}>· {r.verdict}</span>}
+                    </>
+                  }
+                  description={
+                    <>
+                      <div>seed {r.seed}</div>
+                      {(r.status === "queued" || r.status === "training") && (
+                        <Progress size="small" style={{ maxWidth: 240, marginTop: 8 }} />
+                      )}
+                    </>
+                  }
+                />
+              </List.Item>
+            )}
+          />
+        )}
+      </Card>
 
       <RunLogModal run={logRun} onClose={() => setLogRun(null)} />
-    </div>
+    </Space>
   );
 }

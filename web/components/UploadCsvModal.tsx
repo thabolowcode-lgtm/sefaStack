@@ -1,21 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Alert, Button, Input, Select, Space, Typography } from "antd";
+import { UploadOutlined } from "@ant-design/icons";
 import { apiUpload } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import { TIMEFRAMES } from "@/lib/trading";
 import type { ValidationResult } from "@/lib/types";
 import Modal from "./Modal";
 
+const labelStyle: React.CSSProperties = { display: "block", marginBottom: 4, fontSize: 12, color: "rgba(0,0,0,0.45)" };
+
 export default function UploadCsvModal({
   open,
   onClose,
   projectId,
+  projectName,
+  existingFilenames,
   onUploaded,
 }: {
   open: boolean;
   onClose: () => void;
   projectId: string;
+  projectName: string;
+  existingFilenames: string[];
   onUploaded: () => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
@@ -24,7 +32,21 @@ export default function UploadCsvModal({
   const [result, setResult] = useState<ValidationResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [filename, setFilename] = useState("");
   const token = getToken();
+
+  function defaultFilename() {
+    const base = (projectName || "").trim() || "logger";
+    if (!existingFilenames.includes(base)) return base;
+    let n = 2;
+    while (existingFilenames.includes(base + " " + n)) n += 1;
+    return base + " " + n;
+  }
+
+  useEffect(() => {
+    if (open) setFilename(defaultFilename());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   function reset() {
     setFile(null);
@@ -33,6 +55,7 @@ export default function UploadCsvModal({
     setResult(null);
     setBusy(false);
     setError("");
+    setFilename("");
   }
 
   function close() {
@@ -63,7 +86,8 @@ export default function UploadCsvModal({
       const qs =
         "timeframe=" +
         encodeURIComponent(timeframe) +
-        (description ? "&description=" + encodeURIComponent(description) : "");
+        (description ? "&description=" + encodeURIComponent(description) : "") +
+        (filename ? "&filename=" + encodeURIComponent(filename) : "");
       await apiUpload("/api/projects/" + projectId + "/datasets?" + qs, file, token);
       onUploaded();
       close();
@@ -75,76 +99,64 @@ export default function UploadCsvModal({
 
   return (
     <Modal open={open} onClose={close} title="Upload logger CSV">
-      <div className="max-h-[70vh] space-y-4 overflow-y-auto text-sm">
-        <p className="text-slate-500">
-          The v4 CSV from <code>TradeLogger.mqh</code>. It must have an <code>exit_time</code> column
-          and at least 200 trades.
-        </p>
+      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+        <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+          The logger CSV (v4 or v5) from <code>TradeLogger.mqh</code>. It must have an{" "}
+          <code>exit_time</code> column and at least 200 trades.
+        </Typography.Text>
 
         <div>
-          <label className="block text-slate-600">
-            Description <span className="text-slate-400">(optional)</span>
-          </label>
-          <input
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            placeholder="What data is this?"
-          />
+          <label style={labelStyle}>Description (optional)</label>
+          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What data is this?" />
         </div>
 
-        <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label style={labelStyle}>Filename (optional)</label>
+          <Input value={filename} onChange={(e) => setFilename(e.target.value)} placeholder="Dataset name" />
+        </div>
+
+        <Space wrap align="end">
           <div>
-            <label className="block text-slate-600">CSV file</label>
+            <label style={labelStyle}>CSV file</label>
             <input
               type="file"
               accept=".csv"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="rounded-lg border border-slate-300 px-3 py-2"
+              style={{ display: "block" }}
             />
           </div>
           <div>
-            <label className="block text-slate-600">Timeframe</label>
-            <select
+            <label style={labelStyle}>Timeframe</label>
+            <Select
               value={timeframe}
-              onChange={(e) => setTimeframe(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2"
-            >
-              {TIMEFRAMES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+              onChange={setTimeframe}
+              style={{ minWidth: 110 }}
+              options={TIMEFRAMES.map((t) => ({ value: t, label: t }))}
+            />
           </div>
-          <button
-            onClick={validate}
-            disabled={busy || !file}
-            className="rounded-lg bg-slate-700 px-4 py-2 text-white hover:bg-slate-800 disabled:opacity-50"
-          >
+          <Button icon={<UploadOutlined />} onClick={validate} loading={busy} disabled={!file}>
             Validate
-          </button>
-        </div>
+          </Button>
+        </Space>
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <Alert type="error" message={error} showIcon />}
 
         {result && (
-          <div className="space-y-3">
-            <div
-              className={
-                "rounded-lg p-4 text-sm " +
-                (result.ok ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800")
+          <Space direction="vertical" size="small" style={{ width: "100%" }}>
+            <Alert
+              type={result.ok ? "success" : "error"}
+              showIcon
+              message={
+                result.ok
+                  ? "Validation passed: " + result.n_trades + " trades, symbol " + result.symbol + "."
+                  : "Validation failed with " + result.errors.length + " error(s)."
               }
-            >
-              {result.ok
-                ? "Validation passed: " + result.n_trades + " trades, symbol " + result.symbol + "."
-                : "Validation failed with " + result.errors.length + " error(s)."}
-            </div>
+            />
 
             {result.errors.length > 0 && (
               <div>
-                <div className="font-medium">Errors</div>
-                <ul className="mt-1 space-y-1 text-red-700">
+                <Typography.Text strong>Errors</Typography.Text>
+                <ul style={{ margin: "4px 0 0", paddingLeft: 20, color: "#cf1322" }}>
                   {result.errors.map((e, i) => (
                     <li key={i}>
                       {e.row ? "line " + e.row + ": " : "file: "}
@@ -157,8 +169,8 @@ export default function UploadCsvModal({
 
             {result.warnings.length > 0 && (
               <div>
-                <div className="font-medium">Warnings</div>
-                <ul className="mt-1 space-y-1 text-amber-700">
+                <Typography.Text strong>Warnings</Typography.Text>
+                <ul style={{ margin: "4px 0 0", paddingLeft: 20, color: "#d48806" }}>
                   {result.warnings.map((w, i) => (
                     <li key={i}>{w.message}</li>
                   ))}
@@ -167,17 +179,13 @@ export default function UploadCsvModal({
             )}
 
             {result.ok && (
-              <button
-                onClick={uploadAndTrain}
-                disabled={busy}
-                className="rounded-lg bg-brand-600 px-4 py-2 text-white hover:bg-brand-700 disabled:opacity-50"
-              >
+              <Button type="primary" onClick={uploadAndTrain} loading={busy}>
                 {busy ? "Uploading..." : "Upload and start training"}
-              </button>
+              </Button>
             )}
-          </div>
+          </Space>
         )}
-      </div>
+      </Space>
     </Modal>
   );
 }

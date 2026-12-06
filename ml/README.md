@@ -1,6 +1,6 @@
 # SefaStack ml - the pure training pipeline
 
-This package is the heart of SefaStack V1. It validates a v4 logger CSV, splits
+This package is the heart of SefaStack V1. It validates a v4 or v5 logger CSV, splits
 it without leakage, trains a LightGBM win/loss filter with walk-forward grid
 search, reports honestly, and exports a model verified against LightGBM (ONNX
 for a Python parity check, plus a plain-text tree file that MT5 evaluates
@@ -22,7 +22,7 @@ python -m venv .venv
 ## Quick start
 
 ```bash
-# 1. Generate a sample v4 CSV
+# 1. Generate a sample v5 CSV
 sefastack sample --out sample_v4.csv --n 1500
 
 # 2. Validate it

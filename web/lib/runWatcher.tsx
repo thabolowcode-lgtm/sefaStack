@@ -9,14 +9,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Button, Modal, Space, Typography } from "antd";
+import { CheckCircleFilled, CloseCircleFilled, InfoCircleFilled } from "@ant-design/icons";
+import { useRouter } from "next/navigation";
 import { api } from "./api";
 import { getToken } from "./auth";
 
-type ToastKind = "success" | "error" | "info";
+type NotifyKind = "success" | "error" | "info";
 
-interface Toast {
-  id: number;
-  kind: ToastKind;
+interface Notification {
+  kind: NotifyKind;
   title: string;
   message?: string;
   href?: string;
@@ -24,7 +26,7 @@ interface Toast {
 
 interface RunWatcherValue {
   watchRun: (runId: string) => void;
-  notify: (kind: ToastKind, title: string, message?: string, href?: string) => void;
+  notify: (kind: NotifyKind, title: string, message?: string, href?: string) => void;
 }
 
 const RunWatcherContext = createContext<RunWatcherValue | null>(null);
@@ -35,29 +37,20 @@ export function useRunWatcher(): RunWatcherValue {
   return ctx;
 }
 
+const ICON: Record<NotifyKind, ReactNode> = {
+  success: <CheckCircleFilled style={{ color: "#1F9D55", fontSize: 22 }} />,
+  error: <CloseCircleFilled style={{ color: "#cf1322", fontSize: 22 }} />,
+  info: <InfoCircleFilled style={{ color: "#1B7F8E", fontSize: 22 }} />,
+};
+
 export function RunWatcherProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const router = useRouter();
+  const [notification, setNotification] = useState<Notification | null>(null);
   const watchedRef = useRef<Map<string, string>>(new Map());
 
-  const dismiss = useCallback((id: number) => {
-    setToasts((t) => t.filter((x) => x.id !== id));
+  const notify = useCallback((kind: NotifyKind, title: string, message?: string, href?: string) => {
+    setNotification({ kind, title, message, href });
   }, []);
-
-  const push = useCallback(
-    (t: Omit<Toast, "id">) => {
-      const id = Date.now() + Math.random();
-      setToasts((prev) => [...prev, { ...t, id }]);
-      setTimeout(() => dismiss(id), 9000);
-    },
-    [dismiss]
-  );
-
-  const notify = useCallback(
-    (kind: ToastKind, title: string, message?: string, href?: string) => {
-      push({ kind, title, message, href });
-    },
-    [push]
-  );
 
   const watchRun = useCallback((runId: string) => {
     if (!watchedRef.current.has(runId)) {
@@ -66,8 +59,6 @@ export function RunWatcherProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Scan the user's projects for in-progress runs and add them to the watchlist.
-  // Runs on load so a page refresh does not lose active runs, and periodically to
-  // catch runs started elsewhere (or just after sign-in).
   const discoverActiveRuns = useCallback(async () => {
     const token = getToken();
     if (!token) return;
@@ -136,41 +127,44 @@ export function RunWatcherProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [notify]);
 
+  function close() {
+    setNotification(null);
+  }
+
+  function openReport() {
+    if (!notification?.href) return;
+    const href = notification.href;
+    setNotification(null);
+    router.push(href);
+  }
+
   return (
     <RunWatcherContext.Provider value={{ watchRun, notify }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[100] flex w-80 flex-col gap-2">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={
-              "rounded-lg border bg-white p-4 shadow-lg " +
-              (t.kind === "error"
-                ? "border-l-4 border-l-red-500"
-                : t.kind === "success"
-                ? "border-l-4 border-l-green-500"
-                : "border-l-4 border-l-brand-500")
-            }
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="text-sm font-semibold">{t.title}</div>
-              <button
-                onClick={() => dismiss(t.id)}
-                aria-label="Dismiss"
-                className="text-slate-400 hover:text-slate-600"
-              >
-                &times;
-              </button>
-            </div>
-            {t.message && <div className="mt-1 text-sm text-slate-600">{t.message}</div>}
-            {t.href && (
-              <a href={t.href} className="mt-2 inline-block text-sm font-medium text-brand-600 hover:underline">
-                View report &rarr;
-              </a>
-            )}
-          </div>
-        ))}
-      </div>
+      <Modal
+        open={notification !== null}
+        onCancel={close}
+        title={notification?.title}
+        footer={[
+          <Button key="close" onClick={close}>
+            Close
+          </Button>,
+          notification?.href ? (
+            <Button key="view" type="primary" onClick={openReport}>
+              View report
+            </Button>
+          ) : null,
+        ]}
+      >
+        {notification && (
+          <Space align="start" size={12}>
+            {ICON[notification.kind]}
+            <Typography.Paragraph style={{ marginBottom: 0, whiteSpace: "pre-wrap" }}>
+              {notification.message}
+            </Typography.Paragraph>
+          </Space>
+        )}
+      </Modal>
     </RunWatcherContext.Provider>
   );
 }

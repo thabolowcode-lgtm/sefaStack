@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Alert, Button, Card, Empty, List, Typography } from "antd";
+import { PlusOutlined } from "@ant-design/icons";
 import { api } from "@/lib/api";
 import { useToken } from "@/lib/useToken";
 import Modal from "@/components/Modal";
@@ -35,11 +37,7 @@ export default function ProjectsPage() {
     setBusy(true);
     setError("");
     try {
-      const p = await api<Project>("/api/projects", {
-        method: "POST",
-        token,
-        body: JSON.stringify(values),
-      });
+      const p = await api<Project>("/api/projects", { method: "POST", token, body: JSON.stringify(values) });
       setCreating(false);
       router.push("/projects/" + p.id);
     } catch (e) {
@@ -49,58 +47,48 @@ export default function ProjectsPage() {
     }
   }
 
-  if (token === undefined) return <p className="py-16 text-center">Loading&hellip;</p>;
+  if (token === undefined) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
   if (token === null)
     return (
-      <p className="py-16 text-center">
-        Please <Link href="/login" className="text-brand-600">sign in</Link> to continue.
-      </p>
+      <Typography.Paragraph style={{ textAlign: "center", padding: 48 }}>
+        Please <Link href="/login">sign in</Link> to continue.
+      </Typography.Paragraph>
     );
 
   return (
     <div>
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Projects</h1>
-        <button
-          onClick={() => {
-            setError("");
-            setCreating(true);
-          }}
-          className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
-        >
-          New project
-        </button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          Strategies
+        </Typography.Title>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => { setError(""); setCreating(true); }}>
+          New strategy
+        </Button>
       </div>
 
-      {error && !creating && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {error && !creating && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
 
-      <ul className="mt-6 space-y-3">
-        {projects.map((p) => (
-          <li key={p.id}>
-            <Link
-              href={"/projects/" + p.id}
-              className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-4 transition hover:border-brand-300 hover:shadow-sm"
-            >
-              <div>
-                <div className="font-medium text-slate-900">{p.name}</div>
-                <div className="text-sm text-slate-500">
-                  {p.symbol} &middot; {p.timeframe}
-                </div>
-              </div>
-              <span className="text-slate-400">&rarr;</span>
-            </Link>
-          </li>
-        ))}
-        {projects.length === 0 && (
-          <li className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
-            No projects yet. Click &ldquo;New project&rdquo; to create one.
-          </li>
+      <Card>
+        {projects.length === 0 ? (
+          <Empty description="No strategies yet. Click “New strategy” to create one." />
+        ) : (
+          <List
+            dataSource={projects}
+            renderItem={(p) => (
+              <List.Item>
+                <List.Item.Meta
+                  title={<Link href={"/projects/" + p.id}>{p.name}</Link>}
+                  description={p.symbol + " · " + p.timeframe}
+                />
+              </List.Item>
+            )}
+          />
         )}
-      </ul>
+      </Card>
 
-      <Modal open={creating} onClose={() => setCreating(false)} title="New project">
-        <ProjectForm submitLabel="Create project" busy={busy} onSubmit={createProject} />
-        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      <Modal open={creating} onClose={() => setCreating(false)} title="New strategy">
+        <ProjectForm submitLabel="Create strategy" busy={busy} onSubmit={createProject} />
+        {error && <Alert type="error" message={error} showIcon style={{ marginTop: 12 }} />}
       </Modal>
     </div>
   );

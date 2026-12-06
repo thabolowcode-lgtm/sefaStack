@@ -10,16 +10,17 @@ from __future__ import annotations
 
 from typing import Dict, List, Sequence, Set
 
-# The only feature version V1 accepts.
-FEATURE_VERSION = "v4"
+# Current log version; V1 accepts v4 (legacy) and v5 (current).
+FEATURE_VERSION = "v5"
+ACCEPTED_FEATURE_VERSIONS = ("v4", "v5")
 
 # Minimum / warning trade counts.
 MIN_TRADES = 200
 WARN_TRADES = 500
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
-# Column contract, exact order (v4).
-COLUMNS: List[str] = [
+# v4 column contract (legacy) and v5 (adds position_id + initial_risk).
+V4_COLUMNS: List[str] = [
     "time",
     "symbol",
     "direction",
@@ -47,6 +48,11 @@ COLUMNS: List[str] = [
     "feature_version",
 ]
 
+V5_COLUMNS: List[str] = V4_COLUMNS + ["position_id", "initial_risk"]
+
+# The current contract; new exports are v5.
+COLUMNS: List[str] = V5_COLUMNS
+
 # Columns that must never be used as model inputs.
 EXCLUDED_FEATURES: Set[str] = {
     "time",
@@ -55,6 +61,8 @@ EXCLUDED_FEATURES: Set[str] = {
     "win",
     "symbol",
     "feature_version",
+    "position_id",
+    "initial_risk",
 }
 
 # Columns eligible as model inputs, in CSV order (direction is always first in

@@ -42,10 +42,10 @@ def test_metadata_contents(tmp_path):
     assert meta["timeframe"] == "H1"
     assert meta["data_hash"] == "hash123"
     assert meta["verdict"] == "inconclusive"
-    assert meta["feature_version"] == "v4"
+    assert meta["feature_version"] == "v5"
 
 
-def test_export_blocks_on_parity_failure(tmp_path, monkeypatch):
+def test_export_does_not_block_on_parity_failure(tmp_path, monkeypatch):
     sp = _split(tmp_path)
     m = _model(sp)
     import sefastack.export as ex
@@ -55,7 +55,10 @@ def test_export_blocks_on_parity_failure(tmp_path, monkeypatch):
     r = ex.export(m.model, m.features, m.threshold, sp.test, str(out), "EURUSD", "H1", 0, "hash123", {}, "pass")
     assert r["parity_ok"] is False
     assert r["max_abs_diff"] == 1.0
-    assert not (out / "model.onnx").exists()
+    # The tree file + config are the shipped artifacts and are always written.
+    assert Path(r["paths"]["trees"]).exists()
+    assert (out / "TradeFilterConfig.mqh").exists()
+    assert (out / "model.onnx").exists()
 
 
 def test_slot_mapping_consistent_with_features():
