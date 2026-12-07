@@ -58,18 +58,23 @@ input int    TF_R2Dir = 1;
 input int    TF_R2Op = 1;
 input double TF_R2Threshold = 0.0;
 
-// Accept the model symbol, or the model symbol plus a broker suffix
-// (e.g. EURUSDm for a model trained on EURUSD). Broker suffixes like "m",
-// "a", ".m", "-m" are price-neutral: they change contract specs, not the
-// price series the features are computed from.
+// Accept the model symbol, or the model symbol plus a broker suffix in EITHER
+// direction (e.g. XAUUSDm model on a XAUUSD chart, or EURUSD model on a EURUSDm
+// chart). Broker suffixes like "m", "a", ".m", "-m" are price-neutral: they
+// change contract specs, not the price series the features are computed from.
 bool TF_SymbolMatch(const string chartSymbol)
   {
    if(chartSymbol == TF_SYMBOL)
       return true;
-   int n = StringLen(TF_SYMBOL);
-   if(n <= 0 || StringLen(chartSymbol) <= n)
+   int a = StringLen(TF_SYMBOL);
+   int b = StringLen(chartSymbol);
+   if(a <= 0 || b <= 0)
       return false;
-   return (StringSubstr(chartSymbol, 0, n) == TF_SYMBOL);
+   if(b > a)
+      return (StringSubstr(chartSymbol, 0, a) == TF_SYMBOL);  // chart = model + suffix
+   if(a > b)
+      return (StringSubstr(TF_SYMBOL, 0, b) == chartSymbol);  // model = chart + suffix
+   return false;
   }
 
 // Load the tree ensemble from the Common Files folder.
@@ -123,7 +128,9 @@ bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnErro
                   EnumToString(tf), EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME));
       return(false);
      }
-   if(StringFind(TL_FEATURE_VERSION, TF_FEATURE_VERSION) < 0)
+   // v4 and v5 share the same 18 filter features; v5 only added log metadata
+   // (position_id, initial_risk). Both are compatible with the v5 logger.
+   if(TF_FEATURE_VERSION != "v4" && TF_FEATURE_VERSION != "v5")
      {
       PrintFormat("TradeFilter: feature version mismatch (logger %s, model %s). Blocking.",
                   TL_FEATURE_VERSION, TF_FEATURE_VERSION);

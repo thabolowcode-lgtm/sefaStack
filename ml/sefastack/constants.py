@@ -1,7 +1,7 @@
 """CSV contract, feature groups and shared constants for SefaStack V1.
 
 This module is the single source of truth for the column order and the feature
-groups. The MQL5 logger (TradeLogger.mqh v4) must emit exactly these columns in
+groups. The MQL5 logger (TradeLogger.mqh v5) must emit exactly these columns in
 exactly this order, and the live filter must build its feature vector in exactly
 the order described by model_features().
 """

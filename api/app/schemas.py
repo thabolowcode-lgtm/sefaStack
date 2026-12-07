@@ -81,6 +81,9 @@ class RunOut(BaseModel):
     error: Optional[str] = None
     notes: Optional[str] = None
     insight: Optional[str] = None
+    parent_run_id: Optional[str] = None
+    version: int = 1
+    n_trades: Optional[int] = None
     created_at: str
 
 

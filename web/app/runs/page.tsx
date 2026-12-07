@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Alert, Button, Card, Empty, List, Progress, Typography } from "antd";
 import { api } from "@/lib/api";
 import { useToken } from "@/lib/useToken";
 import StatusBadge from "@/components/StatusBadge";
 import type { Project, Run } from "@/lib/types";
+import { isActiveRun, runProgress } from "@/lib/runProgress";
 
 export default function RunsPage() {
   const token = useToken();
@@ -14,18 +15,30 @@ export default function RunsPage() {
   const [projects, setProjects] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const hasActiveRef = useRef(false);
+
+  const load = useCallback(async () => {
     if (!token) return;
-    Promise.all([api<Run[]>("/api/runs", { token }), api<Project[]>("/api/projects", { token })])
-      .then(([rs, ps]) => {
-        setRuns(rs);
-        const map: Record<string, string> = {};
-        for (const p of ps) map[p.id] = p.name;
-        setProjects(map);
-      })
-      .catch((e) => setError((e as Error).message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    try {
+      const [rs, ps] = await Promise.all([api<Run[]>("/api/runs", { token }), api<Project[]>("/api/projects", { token })]);
+      setRuns(rs);
+      const map: Record<string, string> = {};
+      for (const p of ps) map[p.id] = p.name;
+      setProjects(map);
+      hasActiveRef.current = rs.some((r) => isActiveRun(r.status));
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }, [token]);
+
+  useEffect(() => {
+    if (token) load();
+    const t = setInterval(() => {
+      if (hasActiveRef.current) load();
+    }, 4000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, load]);
 
   if (token === undefined) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
   if (token === null)
@@ -67,6 +80,7 @@ export default function RunsPage() {
                     <>
                       <StatusBadge status={r.status} />
                       {r.verdict && <span style={{ marginLeft: 8, textTransform: "capitalize" }}>{r.verdict.replace("_", " ")}</span>}
+                      {r.version > 1 && <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>v{r.version} · updated</span>}
                     </>
                   }
                   description={
@@ -91,8 +105,13 @@ export default function RunsPage() {
                         </span>
                       )}
                       {r.notes && <div style={{ marginTop: 4, fontStyle: "italic" }}>{r.notes}</div>}
-                      {(r.status === "queued" || r.status === "training") && (
-                        <Progress size="small" style={{ maxWidth: 240, marginTop: 8 }} />
+                      {isActiveRun(r.status) && (
+                        <Progress
+                          size="small"
+                          percent={runProgress(r.status).percent}
+                          status={runProgress(r.status).status}
+                          style={{ maxWidth: 240, marginTop: 8 }}
+                        />
                       )}
                       <div>{new Date(r.created_at).toLocaleString()}</div>
                     </>

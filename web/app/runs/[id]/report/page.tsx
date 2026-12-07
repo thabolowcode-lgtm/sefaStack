@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Alert, Button, Card, Col, Row, Space, Table, Tag, Typography } from "antd";
 import { api, API_URL } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import EquityChart from "@/components/EquityChart";
 import MetricCard from "@/components/MetricCard";
+import UpdateModelModal from "@/components/UpdateModelModal";
 
 interface Metrics {
   trades: number;
@@ -73,8 +75,24 @@ function num(x: number | null): string {
   return x == null ? "-" : x.toFixed(2);
 }
 
+function subsetMetrics(rows: { win: number; net_profit: number }[]) {
+  const trades = rows.length;
+  const wins = rows.reduce((s, r) => s + r.win, 0);
+  const net = rows.reduce((s, r) => s + r.net_profit, 0);
+  const gw = rows.filter((r) => r.net_profit > 0).reduce((s, r) => s + r.net_profit, 0);
+  const gl = Math.abs(rows.filter((r) => r.net_profit < 0).reduce((s, r) => s + r.net_profit, 0));
+  return {
+    trades,
+    win_rate: trades ? wins / trades : null,
+    net_profit: net,
+    expectancy: trades ? net / trades : null,
+    profit_factor: gl > 0 ? gw / gl : null,
+  };
+}
+
 export default function ReportPage({ params, searchParams }: { params: { id: string }; searchParams: { from?: string } }) {
   const token = getToken();
+  const router = useRouter();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [insight, setInsight] = useState("");
@@ -82,14 +100,28 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
   const [generating, setGenerating] = useState(false);
   const [insightChecked, setInsightChecked] = useState(false);
   const [offDriver, setOffDriver] = useState<string | null>(null);
+  const [runMeta, setRunMeta] = useState<{ version: number; n_trades: number | null; parent_run_id: string | null } | null>(null);
+  const [parentReport, setParentReport] = useState<Report | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
     if (!token) return;
     api<Report>("/api/runs/" + params.id + "/report", { token })
       .then(setReport)
       .catch((e) => setError((e as Error).message));
+    api<{ version: number; n_trades: number | null; parent_run_id: string | null }>("/api/runs/" + params.id, { token })
+      .then(setRunMeta)
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!token || !runMeta?.parent_run_id) return;
+    api<Report>("/api/runs/" + runMeta.parent_run_id + "/report", { token })
+      .then(setParentReport)
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, runMeta?.parent_run_id]);
 
   useEffect(() => {
     if (!token) return;
@@ -185,6 +217,11 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
     ? { label: sim.feature + " neutralised", trades: sim.n_kept, win_rate: sim.win_rate, expectancy: sim.expectancy, net_profit: sim.net_profit }
     : { label: "All drivers on (baseline)", trades: sel.model.n_kept, win_rate: selM.win_rate, expectancy: selM.expectancy, net_profit: selM.net_profit };
 
+  const prevM = parentReport?.final_test.selected.model.metrics;
+  const cutoff = parentReport?.final_test.selected.per_trade.reduce((m, t) => (t.time > m ? t.time : m), "") || "";
+  const newTrades = sel.per_trade.filter((t) => t.time > cutoff);
+  const newM = subsetMetrics(newTrades);
+
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
       <Link href={searchParams.from ? "/projects/" + searchParams.from : "/projects"}>
@@ -197,6 +234,45 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
         message={"Verdict: " + v.label.replace("_", " ")}
         description={v.reason}
       />
+
+      {runMeta && (
+        <Card
+          title={"Model v" + runMeta.version + (runMeta.version > 1 ? " · updated from v" + (runMeta.version - 1) : "")}
+          extra={<Button type="primary" onClick={() => setUpdating(true)}>Update with new trades</Button>}
+        >
+          <Typography.Text type="secondary">
+            {runMeta.n_trades != null ? "Trained on " + runMeta.n_trades + " trades. " : ""}
+            Upload the trades taken since this model was built to retrain it as v{runMeta.version + 1}.
+          </Typography.Text>
+        </Card>
+      )}
+
+      {runMeta?.parent_run_id && prevM && (
+        <Card title="Model update — before vs after">
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Previous model v{runMeta.version - 1} vs updated model v{runMeta.version}, with the updated
+            model also measured on only the {newM.trades} new trades added since v{runMeta.version - 1}.
+          </Typography.Text>
+          <Table
+            size="small"
+            pagination={false}
+            style={{ marginTop: 12 }}
+            columns={[
+              { title: "Metric", dataIndex: "metric" },
+              { title: "Previous (v" + (runMeta.version - 1) + ")", dataIndex: "prev" },
+              { title: "Updated (all trades)", dataIndex: "upd" },
+              { title: "Updated (new trades)", dataIndex: "newT" },
+            ]}
+            dataSource={[
+              { key: "trades", metric: "Trades", prev: prevM.trades, upd: selM.trades, newT: newM.trades },
+              { key: "win", metric: "Win rate", prev: pct(prevM.win_rate), upd: pct(selM.win_rate), newT: pct(newM.win_rate) },
+              { key: "net", metric: "Net profit", prev: num(prevM.net_profit), upd: num(selM.net_profit), newT: num(newM.net_profit) },
+              { key: "exp", metric: "Expectancy", prev: num(prevM.expectancy), upd: num(selM.expectancy), newT: num(newM.expectancy) },
+              { key: "pf", metric: "Profit factor", prev: num(prevM.profit_factor), upd: num(selM.profit_factor), newT: num(newM.profit_factor) },
+            ]}
+          />
+        </Card>
+      )}
 
       {report.apply_results && (
         <Card
@@ -322,6 +398,16 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
       <Card title="Per-trade decisions">
         <Table size="small" columns={tradeCols} dataSource={tradeData} pagination={{ pageSize: 50 }} scroll={{ x: true }} />
       </Card>
+
+      <UpdateModelModal
+        open={updating}
+        onClose={() => setUpdating(false)}
+        runId={params.id}
+        version={runMeta?.version ?? 1}
+        onUpdated={() => {
+          if (searchParams.from) router.push("/projects/" + searchParams.from);
+        }}
+      />
 
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>{report.disclaimer}</Typography.Text>
     </Space>

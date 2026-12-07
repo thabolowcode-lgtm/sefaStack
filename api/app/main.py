@@ -90,6 +90,9 @@ def _run_out(row: dict) -> RunOut:
         error=row.get("error"),
         notes=row.get("notes"),
         insight=row.get("insight"),
+        parent_run_id=row.get("parent_run_id"),
+        version=row.get("version", 1),
+        n_trades=row.get("n_trades"),
         created_at=str(row.get("created_at", "")),
     )
 
@@ -373,6 +376,94 @@ async def lock_run(run_id: str, user: dict = Depends(get_current_user), store: S
         raise HTTPException(409, "Run is not ready to lock.")
     await store.update_run(run_id, {"locked": True})
     row["locked"] = True
+    return _run_out(row)
+
+
+@app.post("/api/runs/{run_id}/update", response_model=RunOut)
+async def update_model(
+    run_id: str,
+    file: UploadFile = File(...),
+    timeframe: Optional[str] = None,
+    mode: str = "new_trades",
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> RunOut:
+    """Update an existing model with new trades (forward-test / live)."""
+    if mode not in ("new_trades", "appended"):
+        raise HTTPException(400, "mode must be 'new_trades' or 'appended'.")
+    if not upload_limiter.allow(user["id"]):
+        raise HTTPException(429, "Upload rate limit exceeded.")
+    parent = await store.get_run(user["id"], run_id)
+    if not parent:
+        raise HTTPException(404, "Model not found.")
+    if parent.get("status") != "ready":
+        raise HTTPException(409, "The model is not ready to update yet.")
+
+    data = await file.read()
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "File over the 20 MB limit.")
+
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = tmp.name
+    try:
+        from sefastack.validation import validate
+
+        vr = validate(tmp_path)
+    finally:
+        os.unlink(tmp_path)
+
+    if not vr.ok:
+        detail = "; ".join(e.message for e in vr.errors[:3]) or "invalid CSV"
+        raise HTTPException(400, "New trades CSV is invalid: " + detail)
+
+    dataset_id = str(uuid4())
+    storage_path = f"{user['id']}/{parent['project_id']}/{dataset_id}.csv"
+    await store.upload_bytes(settings.datasets_bucket, storage_path, data, "text/csv")
+    await store.create_dataset(
+        {
+            "id": dataset_id,
+            "project_id": parent["project_id"],
+            "user_id": user["id"],
+            "filename": file.filename or "update.csv",
+            "description": "New trades for model v" + str((parent.get("version") or 1) + 1),
+            "storage_path": storage_path,
+            "data_hash": vr.data_hash,
+            "symbol": vr.symbol,
+            "n_trades": vr.n_trades,
+            "status": "ready",
+            "validation": {
+                "ok": True,
+                "errors": [],
+                "warnings": [{"row": w.row, "message": w.message, "field": w.field} for w in vr.warnings],
+            },
+        }
+    )
+
+    new_run_id = str(uuid4())
+    try:
+        row = await store.create_run(
+            {
+                "id": new_run_id,
+                "project_id": parent["project_id"],
+                "dataset_id": dataset_id,
+                "user_id": user["id"],
+                "parent_run_id": run_id,
+                "version": (parent.get("version") or 1) + 1,
+                "update_mode": mode,
+                "seed": parent.get("seed", 0),
+                "groups": parent.get("groups", []),
+                "timeframe": timeframe or parent.get("timeframe"),
+                "status": "queued",
+            }
+        )
+    except Exception as exc:
+        raise HTTPException(
+            500,
+            "Could not queue the model update. Apply migrations 000011 and 000012 "
+            "(runs.parent_run_id / version / n_trades / update_mode). " + str(exc),
+        )
+    enqueue_training(new_run_id, storage_path)
     return _run_out(row)
 
 

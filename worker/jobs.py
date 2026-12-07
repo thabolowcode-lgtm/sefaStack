@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 _API_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "api"))
 if _API_DIR not in sys.path:
@@ -15,6 +16,7 @@ if _API_DIR not in sys.path:
 
 from app.config import settings
 from app.store import SupabaseStore
+from sefastack.combine import combine_csvs
 from sefastack.pipeline import run_pipeline
 
 
@@ -29,6 +31,38 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
     workdir = Path(tempfile.mkdtemp(prefix="sefastack-"))
     csv_path = workdir / "input.csv"
     csv_path.write_bytes(data)
+
+    # Model update: retrain on the parent model's full training data + the new trades.
+    parent_run_id = run_row.get("parent_run_id")
+    update_mode = run_row.get("update_mode") or "new_trades"
+    if parent_run_id and update_mode != "appended":
+        parent = await store.get_run_by_id(parent_run_id)
+        parent_ds = await store.get_dataset(parent["dataset_id"]) if (parent and parent.get("dataset_id")) else None
+        if not parent or not parent_ds:
+            raise RuntimeError(f"parent model {parent_run_id} or its dataset is missing")
+        previous_data = await store.download_bytes(settings.datasets_bucket, parent_ds["storage_path"])
+        previous_csv = workdir / "previous.csv"
+        previous_csv.write_bytes(previous_data)
+        combined_path = workdir / "combined.csv"
+        combined = combine_csvs([str(previous_csv), str(csv_path)], str(combined_path))
+        combined_id = str(uuid4())
+        combined_storage = f"{run_row['user_id']}/{run_row['project_id']}/{combined_id}.csv"
+        await store.upload_bytes(settings.datasets_bucket, combined_storage, combined_path.read_bytes(), "text/csv")
+        await store.create_dataset(
+            {
+                "id": combined_id,
+                "project_id": run_row["project_id"],
+                "user_id": run_row["user_id"],
+                "filename": "combined_training_data.csv",
+                "description": "Combined training data (model v" + str(run_row.get("version", 1)) + ")",
+                "storage_path": combined_storage,
+                "symbol": combined.get("symbol") or parent_ds.get("symbol"),
+                "n_trades": combined["n_trades"],
+                "status": "ready",
+            }
+        )
+        await store.update_run(run_id, {"dataset_id": combined_id})
+        csv_path = combined_path
 
     result = run_pipeline(
         csv_path=str(csv_path),
@@ -103,6 +137,7 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
             "model_path": f"{base}/model.onnx",
             "metadata_path": f"{base}/metadata.json",
             "config_path": f"{base}/TradeFilterConfig.mqh",
+            "n_trades": result.get("validation", {}).get("n_trades"),
             "completed_at": "now()",
         },
     )

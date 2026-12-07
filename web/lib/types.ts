@@ -63,6 +63,9 @@ export interface Run {
   contaminated: boolean;
   error: string | null;
   notes: string | null;
+  parent_run_id: string | null;
+  version: number;
+  n_trades: number | null;
   created_at: string;
 }
 

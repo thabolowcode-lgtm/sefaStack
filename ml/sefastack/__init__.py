@@ -6,4 +6,4 @@ the command line and from the worker.
 """
 
 __version__ = "1.0.0"
-__feature_version__ = "v4"
+__feature_version__ = "v5"

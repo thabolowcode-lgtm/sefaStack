@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Alert, Button, Card, Empty, List, Progress, Space, Typography } from "antd";
@@ -14,6 +14,7 @@ import ProjectForm, { type ProjectFormValues } from "@/components/ProjectForm";
 import RunLogModal from "@/components/RunLogModal";
 import UploadCsvModal from "@/components/UploadCsvModal";
 import type { Project, Run } from "@/lib/types";
+import { isActiveRun, runProgress } from "@/lib/runProgress";
 
 interface Dataset {
   id: string;
@@ -40,6 +41,8 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
   const [logRun, setLogRun] = useState<Run | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const hasActiveRef = useRef(false);
+
   const load = useCallback(async () => {
     if (!token) return;
     try {
@@ -51,18 +54,19 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
       setProject(p);
       setRuns(r);
       setDatasets(d);
+      hasActiveRef.current = r.some((run) => isActiveRun(run.status));
       for (const run of r) {
-        if (run.status === "queued" || run.status === "training") watchRun(run.id);
+        if (isActiveRun(run.status)) watchRun(run.id);
       }
     } catch (e) {
       setLoadError((e as Error).message);
     }
-  }, [token, params.id]);
+  }, [token, params.id, watchRun]);
 
   useEffect(() => {
     if (token) load();
     const t = setInterval(() => {
-      if (runs.some((r) => r.status === "queued" || r.status === "training")) load();
+      if (hasActiveRef.current) load();
     }, 4000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -107,7 +111,7 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
   if (!project) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
 
   const sortedRuns = [...runs].sort((a, b) => (b.created_at < a.created_at ? -1 : 1));
-  const hasActiveRun = runs.some((r) => r.status === "queued" || r.status === "training");
+  const hasActiveRun = runs.some((r) => isActiveRun(r.status));
 
   return (
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
@@ -180,6 +184,7 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
                     <>
                       <StatusBadge status={r.status} />
                       {r.verdict && <span style={{ marginLeft: 8, textTransform: "capitalize" }}>{r.verdict.replace("_", " ")}</span>}
+                      {r.version > 1 && <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>v{r.version} · updated</span>}
                       <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>seed {r.seed}</span>
                     </>
                   }
@@ -192,8 +197,13 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
                       </div>
                       <div>{new Date(r.created_at).toLocaleString()}</div>
                       {r.notes && <div style={{ marginTop: 4, fontStyle: "italic" }}>{r.notes}</div>}
-                      {(r.status === "queued" || r.status === "training") && (
-                        <Progress size="small" style={{ maxWidth: 240, marginTop: 8 }} />
+                      {isActiveRun(r.status) && (
+                        <Progress
+                          size="small"
+                          percent={runProgress(r.status).percent}
+                          status={runProgress(r.status).status}
+                          style={{ maxWidth: 240, marginTop: 8 }}
+                        />
                       )}
                     </>
                   }

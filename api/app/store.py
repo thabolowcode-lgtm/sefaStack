@@ -88,6 +88,11 @@ class SupabaseStore:
         r = await self._request("POST", "/datasets", json=row, params={"select": "*"})
         return r.json()[0]
 
+    async def get_dataset(self, dataset_id: str) -> Optional[Dict]:
+        r = await self._request("GET", "/datasets", params={"id": f"eq.{dataset_id}", "select": "*"})
+        rows = r.json()
+        return rows[0] if rows else None
+
     async def update_dataset(self, dataset_id: str, patch: Dict[str, Any]) -> None:
         await self._request("PATCH", "/datasets", json=patch, params={"id": f"eq.{dataset_id}"})
 

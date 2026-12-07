@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Alert, Button, Card, Checkbox, Empty, Input, InputNumber, List, Progress, Space, Typography } from "antd";
 import { ArrowLeftOutlined } from "@ant-design/icons";
@@ -9,6 +9,7 @@ import { getToken } from "@/lib/auth";
 import { useRunWatcher } from "@/lib/runWatcher";
 import RunLogModal from "@/components/RunLogModal";
 import type { Project, Run } from "@/lib/types";
+import { isActiveRun, runProgress } from "@/lib/runProgress";
 
 const GROUPS: { key: string; label: string }[] = [
   { key: "moving_averages", label: "Moving averages" },
@@ -37,7 +38,9 @@ export default function ExperimentsPage({
   const [busy, setBusy] = useState(false);
   const [logRun, setLogRun] = useState<Run | null>(null);
 
-  async function load() {
+  const hasActiveRef = useRef(false);
+
+  const load = useCallback(async () => {
     if (!token) return;
     try {
       const [proj, runRows] = await Promise.all([
@@ -46,15 +49,20 @@ export default function ExperimentsPage({
       ]);
       setTimeframe(proj.timeframe);
       setRuns(runRows);
+      hasActiveRef.current = runRows.some((r) => isActiveRun(r.status));
     } catch (e) {
       setError((e as Error).message);
     }
-  }
+  }, [token, params.id]);
 
   useEffect(() => {
     load();
+    const t = setInterval(() => {
+      if (hasActiveRef.current) load();
+    }, 4000);
+    return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   async function startRun() {
     if (!token) return;
@@ -154,13 +162,19 @@ export default function ExperimentsPage({
                     <>
                       <span>status: <strong>{r.status}</strong></span>
                       {r.verdict && <span style={{ marginLeft: 8 }}>· {r.verdict}</span>}
+                      {r.version > 1 && <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>v{r.version} · updated</span>}
                     </>
                   }
                   description={
                     <>
                       <div>seed {r.seed}</div>
-                      {(r.status === "queued" || r.status === "training") && (
-                        <Progress size="small" style={{ maxWidth: 240, marginTop: 8 }} />
+                      {isActiveRun(r.status) && (
+                        <Progress
+                          size="small"
+                          percent={runProgress(r.status).percent}
+                          status={runProgress(r.status).status}
+                          style={{ maxWidth: 240, marginTop: 8 }}
+                        />
                       )}
                     </>
                   }
