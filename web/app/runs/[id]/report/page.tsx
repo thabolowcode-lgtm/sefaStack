@@ -42,9 +42,28 @@ interface Report {
         net_profit: number;
         top_drivers: { feature: string; shap: number }[];
       }[];
+      random_baseline: {
+        n_sims: number;
+        mean_expectancy: number;
+        model_percentile: number;
+      } | null;
     };
     all_groups: { model: { metrics: Metrics } };
   };
+  walk_forward: {
+    folds: number;
+    improved_windows: number;
+    total_windows: number;
+    windows: {
+      window: number;
+      test_start: string | null;
+      test_trades: number;
+      n_kept: number;
+      unfiltered_expectancy: number | null;
+      filtered_expectancy: number | null;
+      improved: boolean;
+    }[];
+  } | null;
   apply_results: {
     rules: { feature: string; direction: number; operator: string; threshold: number }[];
     rule_effects: {
@@ -64,6 +83,13 @@ interface Report {
       net_profit: number;
       win_rate: number | null;
     }[];
+  };
+  drift: {
+    z_threshold: number;
+    drifted_count: number;
+    max_abs_z: number;
+    drifted_features: string[];
+    features: { feature: string; train_mean: number; test_mean: number; z: number; drifted: boolean }[];
   };
 }
 
@@ -103,6 +129,7 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
   const [runMeta, setRunMeta] = useState<{ version: number; n_trades: number | null; parent_run_id: string | null } | null>(null);
   const [parentReport, setParentReport] = useState<Report | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [downloadingSet, setDownloadingSet] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -148,7 +175,8 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
   }
 
   async function downloadSet() {
-    if (!token) return;
+    if (!token || downloadingSet) return;
+    setDownloadingSet(true);
     try {
       const res = await fetch(API_URL + "/api/runs/" + params.id + "/set", { headers: { Authorization: "Bearer " + token } });
       if (!res.ok) {
@@ -165,6 +193,8 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
       URL.revokeObjectURL(url);
     } catch (e) {
       setInsightError((e as Error).message);
+    } finally {
+      setDownloadingSet(false);
     }
   }
 
@@ -235,6 +265,38 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
         description={v.reason}
       />
 
+      {sel.random_baseline && (
+        <Alert
+          type="info"
+          showIcon
+          message={
+            "Robustness: the model's kept-trades expectancy beats " +
+            Math.round(sel.random_baseline.model_percentile * 100) +
+            "% of random same-size filters."
+          }
+          description={
+            "Randomly selecting the same number of trades yields a mean expectancy of " +
+            num(sel.random_baseline.mean_expectancy) +
+            ". A higher percentile suggests the edge is not just from keeping fewer trades."
+          }
+        />
+      )}
+
+      {report.drift && report.drift.drifted_count > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          message={"Drift: " + report.drift.drifted_count + " feature(s) shifted between training and test."}
+          description={
+            "These features moved by more than " +
+            report.drift.z_threshold +
+            " standard deviations: " +
+            report.drift.drifted_features.join(", ") +
+            ". The market regime may have changed, so treat these results with extra caution."
+          }
+        />
+      )}
+
       {runMeta && (
         <Card
           title={"Model v" + runMeta.version + (runMeta.version > 1 ? " · updated from v" + (runMeta.version - 1) : "")}
@@ -277,7 +339,7 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
       {report.apply_results && (
         <Card
           title="Simple rules"
-          extra={<Button onClick={downloadSet}>Download .set</Button>}
+          extra={<Button onClick={downloadSet} loading={downloadingSet}>Download .set</Button>}
         >
           {report.apply_results.rules.length === 0 ? (
             <Typography.Text type="secondary">No simple rule improved comparison-period expectancy; use the smart filter.</Typography.Text>
@@ -336,6 +398,30 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
       <Card title="Performance (final test)">
         <Table size="small" pagination={false} columns={metricCols} dataSource={metricData} scroll={{ x: true }} />
       </Card>
+
+      {report.walk_forward && (
+        <Card title="Walk-forward (rolling windows)">
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Retrained on an expanding window and tested on the next fold — the filter improved{" "}
+            {report.walk_forward.improved_windows} of {report.walk_forward.total_windows} windows. An edge
+            should survive re-training as new data arrives, not just on one slice.
+          </Typography.Text>
+          <Table
+            size="small"
+            pagination={false}
+            style={{ marginTop: 12 }}
+            columns={[
+              { title: "Window", dataIndex: "window" },
+              { title: "Test trades", dataIndex: "test_trades" },
+              { title: "Kept", dataIndex: "n_kept" },
+              { title: "Unfiltered exp.", dataIndex: "unfiltered_expectancy", render: num },
+              { title: "Filtered exp.", dataIndex: "filtered_expectancy", render: num },
+              { title: "Improved", dataIndex: "improved", render: (x: boolean) => (x ? "yes" : "no") },
+            ]}
+            dataSource={report.walk_forward.windows.map((w) => ({ key: w.window, ...w }))}
+          />
+        </Card>
+      )}
 
       {sel.feature_importance && sel.feature_importance.length > 0 && (
         <Card title="What drives the filter">
@@ -396,7 +482,18 @@ export default function ReportPage({ params, searchParams }: { params: { id: str
       </Card>
 
       <Card title="Per-trade decisions">
-        <Table size="small" columns={tradeCols} dataSource={tradeData} pagination={{ pageSize: 50 }} scroll={{ x: true }} />
+        <Table
+          size="small"
+          columns={tradeCols}
+          dataSource={tradeData}
+          pagination={{
+            pageSize: 50,
+            showSizeChanger: { showSearch: false },
+            pageSizeOptions: [20, 50, 100, 200],
+            showTotal: (total) => total + " trades",
+          }}
+          scroll={{ x: true }}
+        />
       </Card>
 
       <UpdateModelModal

@@ -13,6 +13,8 @@ RUN pip install --no-cache-dir -e /app/ml
 # API + worker source.
 COPY api /app/api
 COPY worker /app/worker
+COPY scripts /app/scripts
+COPY supabase /app/supabase
 
 ENV PYTHONPATH=/app/api
 EXPOSE 8000

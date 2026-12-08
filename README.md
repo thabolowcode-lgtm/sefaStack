@@ -12,6 +12,26 @@ whether a new entry should proceed.
 > SefaStack is a research tool, not financial advice. Nothing here promises or
 > implies profit. "No reliable edge found" is a valid, successful result.
 
+## Quickstart
+
+1. Copy `api/.env.example` to `api/.env` and fill in your Supabase URL, service
+   role key, JWT secret, and `SEFASTACK_DATABASE_URL` (Supabase → Project
+   Settings → Database → Connection string).
+2. Run the one-command setup — applies migrations and creates the storage buckets:
+
+   ```bash
+   .venv/Scripts/python scripts/setup.py
+   ```
+
+3. Start Redis, then the services:
+
+   ```bash
+   docker compose up -d redis                     # or a local Redis on :6379
+   cd api && ../.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ../.venv/Scripts/python worker/worker.py        # from the repo root
+   cd web && pnpm install && pnpm dev              # http://localhost:3000
+   ```
+
 ## Repository layout
 
 ```

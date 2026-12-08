@@ -35,6 +35,24 @@ defines TF_TREE_FILE with that exact name.
   the common folder). The filter loads it from Common\Files so it works live and
   in the Strategy Tester.
 
+## 2b. Multi-symbol models
+
+Train one model per symbol (same timeframe and feature groups), download each
+symbol's TradeFilterConfig.mqh and tree file, then combine them into one config:
+
+```bash
+.venv/Scripts/python scripts/build_multi_symbol.py XAUUSD.mqh EURUSD.mqh -o TradeFilterConfig.mqh
+```
+
+This writes a single TradeFilterConfig.mqh holding a TF_MODELS[] table. Copy it
+into MQL5/Include and copy ALL the tree files into Common/Files. At init the
+filter picks the model matching the chart symbol (suffix-agnostic, so a XAUUSDm
+chart matches a XAUUSD model). If the chart symbol has no model, the filter
+allows entries unfiltered (or blocks, if allowUnfilteredOnError=false).
+
+All symbols must share the same timeframe and feature groups - the script errors
+if they differ.
+
 ## 3. Wire the logger into your EA (once, for backtesting)
 
 ```mql5
@@ -51,7 +69,7 @@ void OnTradeTransaction(...) { ... TL_LogEntry(deal_ticket); }
 
 double OnTester()
   {
-   TL_Export("my_ea.csv");
+   TL_Export("trades_" + _Symbol + ".csv");
    return 0.0;
   }
 ```
@@ -106,8 +124,9 @@ entry time.
 
 ## Documented limitations
 
-- Pending orders, multi-symbol EAs, scaling in/out and netting adds are
-  unsupported: the filter gates market entries on a single symbol/timeframe.
+- Pending orders, scaling in/out and netting adds are unsupported: the filter
+  gates market entries on the chart symbol/timeframe. (Multiple symbols are
+  supported one chart at a time via the multi-symbol config above.)
 - On any error the filter blocks entries by default. Pass
   `allowUnfilteredOnError=true` to TF_Init only if you accept unfiltered
   trading during a filter failure.

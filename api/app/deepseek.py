@@ -112,10 +112,10 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
       TL_LogEntry(trans.deal);
   }
 
-// 4) Export the CSV from OnTester():
+// 4) Export the CSV from OnTester() (the symbol is appended automatically):
 double OnTester()
   {
-   TL_Export("trades_myea.csv");
+   TL_Export("trades_" + _Symbol + ".csv");
    return 0.0;
   }"""
 
@@ -150,8 +150,8 @@ Integration rules (follow EXACTLY):
    If the EA has no OnTradeTransaction, add it with the exact MQL5 signature
    (const MqlTradeTransaction& trans, const MqlTradeRequest& request,
    const MqlTradeResult& result).
-5. Add or extend OnTester() so it calls  TL_Export("trades_myea.csv");  and
-   returns 0.0.
+5. Add or extend OnTester() so it calls  TL_Export("trades_" + _Symbol + ".csv");
+   and returns 0.0. (TradeLogger appends the symbol + timeframe automatically.)
 6. Do not change order sizing, lot calculation, risk, magic numbers, or anything else.
 
 Return ONLY a JSON object (no markdown fences, no extra text) with exactly this schema:

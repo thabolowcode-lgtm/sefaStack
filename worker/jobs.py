@@ -71,10 +71,20 @@ async def _run(store: SupabaseStore, run_id: str, dataset_storage_path: str) -> 
         seed=int(run_row.get("seed", 0)),
         timeframe=run_row.get("timeframe"),
         with_ablation=False,
+        with_walk_forward=True,
     )
 
     if not result.get("ok"):
-        await store.update_run(run_id, {"status": "failed", "error": "validation failed"})
+        stage = str(result.get("stage") or "validation")
+        detail = ""
+        vr = result.get("validation") or {}
+        errs = vr.get("errors") or []
+        if errs:
+            first = errs[0]
+            detail = str(first.get("message") or "invalid data")
+            if first.get("row"):
+                detail += " (row " + str(first["row"]) + ")"
+        await store.update_run(run_id, {"status": "failed", "error": (stage + " failed: " + detail) if detail else (stage + " failed")})
         return
 
     export = result["export"]
@@ -156,4 +166,6 @@ def run_training_job(run_id: str, dataset_storage_path: str) -> None:
     except Exception as exc:  # noqa: BLE001
         import traceback
 
-        asyncio.run(store.update_run(run_id, {"status": "failed", "error": traceback.format_exc()[:8000]}))
+        traceback.print_exc()
+        message = (str(exc) or exc.__class__.__name__).strip()
+        asyncio.run(store.update_run(run_id, {"status": "failed", "error": message[:2000]}))

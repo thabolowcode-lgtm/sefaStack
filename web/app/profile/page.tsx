@@ -71,10 +71,16 @@ export default function ProfilePage() {
   }
 
   async function signOut() {
-    const supabase = createClient();
-    await supabase.auth.signOut();
-    clearToken();
-    router.push("/login");
+    if (busy) return;
+    setBusy(true);
+    try {
+      const supabase = createClient();
+      await supabase.auth.signOut();
+      clearToken();
+      router.push("/login");
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (!loaded) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
@@ -139,7 +145,7 @@ export default function ProfilePage() {
       </Card>
 
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <Button danger type="text" onClick={signOut}>
+        <Button danger type="text" onClick={signOut} loading={busy}>
           Sign out
         </Button>
       </div>

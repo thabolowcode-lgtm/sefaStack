@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Alert, Button, Card, Empty, List, Progress, Space, Typography } from "antd";
+import { Alert, Button, Card, Empty, List, Progress, Space, Tag, Typography } from "antd";
 import { EditOutlined, UploadOutlined, ExperimentOutlined, DeleteOutlined, ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import { api } from "@/lib/api";
 import { useToken } from "@/lib/useToken";
@@ -13,6 +13,8 @@ import Modal from "@/components/Modal";
 import ProjectForm, { type ProjectFormValues } from "@/components/ProjectForm";
 import RunLogModal from "@/components/RunLogModal";
 import UploadCsvModal from "@/components/UploadCsvModal";
+import CompareRunsModal from "@/components/CompareRunsModal";
+import CombineConfigModal from "@/components/CombineConfigModal";
 import type { Project, Run } from "@/lib/types";
 import { isActiveRun, runProgress } from "@/lib/runProgress";
 
@@ -40,6 +42,10 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
   const [busy, setBusy] = useState(false);
   const [logRun, setLogRun] = useState<Run | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [productionBusyId, setProductionBusyId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [combiningConfig, setCombiningConfig] = useState(false);
 
   const hasActiveRef = useRef(false);
 
@@ -100,6 +106,33 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
     }
   }
 
+  async function setProduction(runId: string) {
+    if (!token || !project || productionBusyId) return;
+    setError("");
+    setProductionBusyId(runId);
+    try {
+      await api("/api/projects/" + project.id + "/production", {
+        method: "POST",
+        token,
+        body: JSON.stringify({ run_id: runId }),
+      });
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setProductionBusyId(null);
+    }
+  }
+
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   if (token === undefined) return <div style={{ textAlign: "center", padding: 48 }}>Loading…</div>;
   if (token === null)
     return (
@@ -151,9 +184,13 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
       <Card
         title="Past runs"
         extra={
-          <Button icon={<ReloadOutlined />} onClick={load}>
-            Refresh
-          </Button>
+          <Space>
+            <Button onClick={() => setComparing(true)}>Compare</Button>
+            <Button onClick={() => setCombiningConfig(true)}>Combine models</Button>
+            <Button icon={<ReloadOutlined />} onClick={refresh} loading={refreshing}>
+              Refresh
+            </Button>
+          </Space>
         }
       >
         {sortedRuns.length === 0 ? (
@@ -176,6 +213,11 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
                         <Button type="primary">Download</Button>
                       </Link>
                     )}
+                    {r.status === "ready" && project.production_run_id !== r.id && (
+                      <Button loading={productionBusyId === r.id} onClick={() => setProduction(r.id)}>
+                        {project.production_run_id ? "Roll back to this" : "Make production"}
+                      </Button>
+                    )}
                   </Space>
                 }
               >
@@ -185,6 +227,7 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
                       <StatusBadge status={r.status} />
                       {r.verdict && <span style={{ marginLeft: 8, textTransform: "capitalize" }}>{r.verdict.replace("_", " ")}</span>}
                       {r.version > 1 && <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>v{r.version} · updated</span>}
+                      {project.production_run_id === r.id && <Tag color="green" style={{ marginLeft: 8 }}>Production</Tag>}
                       <span style={{ marginLeft: 8, color: "rgba(0,0,0,0.45)", fontSize: 12 }}>seed {r.seed}</span>
                     </>
                   }
@@ -197,6 +240,9 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
                       </div>
                       <div>{new Date(r.created_at).toLocaleString()}</div>
                       {r.notes && <div style={{ marginTop: 4, fontStyle: "italic" }}>{r.notes}</div>}
+                      {r.status === "failed" && r.error && (
+                        <div style={{ marginTop: 4, color: "#cf1322", fontSize: 12 }}>{r.error}</div>
+                      )}
                       {isActiveRun(r.status) && (
                         <Progress
                           size="small"
@@ -278,6 +324,10 @@ export default function ProjectDetailPage({ params }: { params: { id: string } }
       </Modal>
 
       <RunLogModal run={logRun} onClose={() => setLogRun(null)} />
+
+      <CompareRunsModal open={comparing} onClose={() => setComparing(false)} runs={runs} />
+
+      <CombineConfigModal open={combiningConfig} onClose={() => setCombiningConfig(false)} />
 
       <UploadCsvModal
         open={uploading}

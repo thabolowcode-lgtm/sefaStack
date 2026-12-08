@@ -34,7 +34,7 @@ void OnTradeTransaction(const MqlTradeTransaction& trans,
 // Export the CSV after a single (non-optimisation) backtest:
 double OnTester()
   {
-   TL_Export("trades_myea.csv");
+   TL_Export("trades_" + _Symbol + ".csv");
    return 0.0;
   }`;
 
@@ -268,7 +268,7 @@ export default function SetupPage() {
             {step === 3 && (
               <ol style={{ paddingLeft: 20 }}>
                 <li>Open <strong>File → Open Data Folder</strong>, then <strong>Common → Files</strong>.</li>
-                <li>Your CSV is named whatever you passed to <code>TL_Export</code> (e.g. <code>trades_myea.csv</code>).</li>
+                <li>Your CSV is named <code>trades_&lt;symbol&gt;.csv</code> — <code>TL_Export</code> appends the symbol + timeframe automatically (e.g. <code>trades_XAUUSD_M30.csv</code>).</li>
                 <li>Open it and confirm the header includes <code>exit_time</code> and <code>feature_version</code> (v5).</li>
               </ol>
             )}

@@ -156,10 +156,33 @@ void TL_LogEntry(ulong deal, double initialRisk = 0.0)
    tl_rows[n] = r;
   }
 
+// "PERIOD_M30" -> "M30"
+string TL_TFName(ENUM_TIMEFRAMES tf)
+  {
+   string s = EnumToString(tf);
+   if(StringFind(s, "PERIOD_") == 0)
+      return StringSubstr(s, 7);
+   return s;
+  }
+
 // Call from OnTester(). Writes to the terminal's CommonFiles folder.
 void TL_Export(const string filename)
   {
-   int h = FileOpen(filename, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_COMMON, ',');
+   // Auto-name by symbol + timeframe so backtests on different instruments don't
+   // overwrite each other. If the caller's name already contains the symbol, keep it.
+   string sym = (tl_symbol != "") ? tl_symbol : _Symbol;
+   string name = filename;
+   if(StringFind(name, sym) < 0)
+     {
+      string base = name;
+      int dot = StringFind(base, ".");
+      if(dot > 0)
+         base = StringSubstr(base, 0, dot);
+      name = base + "_" + sym + "_" + TL_TFName(tl_tf) + ".csv";
+     }
+   Print("TradeLogger: exporting ", name);
+
+   int h = FileOpen(name, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_COMMON, ',');
    if(h == INVALID_HANDLE)
      {
       Print("TradeLogger: cannot open file, error ", GetLastError());

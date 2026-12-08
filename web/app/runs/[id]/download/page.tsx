@@ -75,6 +75,7 @@ export default function DownloadPage({ params, searchParams }: { params: { id: s
   const [modError, setModError] = useState("");
   const [copied, setCopied] = useState(false);
   const [fileName, setFileName] = useState("");
+  const [packaging, setPackaging] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -132,6 +133,31 @@ export default function DownloadPage({ params, searchParams }: { params: { id: s
     URL.revokeObjectURL(url);
   }
 
+  async function downloadPackage() {
+    if (!token || packaging) return;
+    setPackaging(true);
+    try {
+      const res = await fetch(API_URL + "/api/runs/" + params.id + "/download-package", {
+        headers: { Authorization: "Bearer " + token },
+      });
+      if (!res.ok) {
+        setError("Could not download the package.");
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "sefastack_filter.zip";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPackaging(false);
+    }
+  }
+
   function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = "";
@@ -184,8 +210,14 @@ export default function DownloadPage({ params, searchParams }: { params: { id: s
           <div>
             {step === 0 && (
               <Space direction="vertical" size="small">
+                <Button type="primary" icon={<DownloadOutlined />} onClick={downloadPackage} loading={packaging} style={{ marginBottom: 8 }}>
+                  {packaging ? "Preparing package…" : "Download full filter package (.zip)"}
+                </Button>
                 <Typography.Paragraph type="secondary">
-                  Download the artifacts. <code>{treeName}</code> is the filter that MT5 loads; <code>model.onnx</code> is only for a Python-side parity check. You&apos;ll also need <code>TradeFilter.mqh</code> and <code>TradeLogger.mqh</code> (v5).
+                  The .zip bundles everything — <code>TradeFilter.mqh</code>, <code>TradeLogger.mqh</code>, your <code>TradeFilterConfig.mqh</code> and the tree file — already arranged into the <code>MQL5/Include</code> and <code>Common/Files</code> folders, with an <code>INSTALL.txt</code>.
+                </Typography.Paragraph>
+                <Typography.Paragraph type="secondary">
+                  Or download individually: <code>{treeName}</code> is the filter that MT5 loads; <code>model.onnx</code> is only for a Python-side parity check.
                 </Typography.Paragraph>
                 <List
                   dataSource={Object.entries(dl.urls)}

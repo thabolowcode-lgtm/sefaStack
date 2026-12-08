@@ -18,6 +18,7 @@ export interface Project {
   description: string | null;
   symbol: string;
   timeframe: string;
+  production_run_id: string | null;
   created_at: string;
 }
 

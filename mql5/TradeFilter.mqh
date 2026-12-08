@@ -44,6 +44,8 @@ int      tf_nTrees = 0;
 bool     tf_loaded = false;
 bool     tf_allow_unfiltered = false;
 bool     tf_log = true;
+int      tf_model_index = -1;   // index into TF_MODELS[] (multi-symbol), -1 = single
+double   tf_threshold = 0.0;    // active model's threshold
 
 // Apply-results inputs (V2 simple rules). TF_Mode: 0 = smart model, 1 = rules.
 // A rule is one threshold condition on a logger feature slot (0..17), applied to
@@ -62,18 +64,18 @@ input double TF_R2Threshold = 0.0;
 // direction (e.g. XAUUSDm model on a XAUUSD chart, or EURUSD model on a EURUSDm
 // chart). Broker suffixes like "m", "a", ".m", "-m" are price-neutral: they
 // change contract specs, not the price series the features are computed from.
-bool TF_SymbolMatch(const string chartSymbol)
+bool TF_SymbolMatch(const string chartSymbol, const string modelSymbol)
   {
-   if(chartSymbol == TF_SYMBOL)
+   if(chartSymbol == modelSymbol)
       return true;
-   int a = StringLen(TF_SYMBOL);
+   int a = StringLen(modelSymbol);
    int b = StringLen(chartSymbol);
    if(a <= 0 || b <= 0)
       return false;
    if(b > a)
-      return (StringSubstr(chartSymbol, 0, a) == TF_SYMBOL);  // chart = model + suffix
+      return (StringSubstr(chartSymbol, 0, a) == modelSymbol);  // chart = model + suffix
    if(a > b)
-      return (StringSubstr(TF_SYMBOL, 0, b) == chartSymbol);  // model = chart + suffix
+      return (StringSubstr(modelSymbol, 0, b) == chartSymbol);  // model = chart + suffix
    return false;
   }
 
@@ -112,16 +114,48 @@ bool TF_LoadModel(const string filename)
   }
 
 // Load the model and verify symbol, timeframe and feature version.
+// Multi-symbol: when TradeFilterConfig.mqh defines TF_MODELS[] + TF_MODEL_COUNT,
+// the matching symbol's model is selected at runtime. Otherwise the single-symbol
+// TF_SYMBOL / TF_TREE_FILE / TF_THRESHOLD macros are used (backward compatible).
 bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnError = false)
   {
    tf_allow_unfiltered = allowUnfilteredOnError;
    tf_loaded = false;
+   tf_model_index = -1;
+   tf_threshold = 0.0;
 
-   if(!TF_SymbolMatch(symbol))
-     {
-      PrintFormat("TradeFilter: symbol mismatch (chart %s, model %s). Blocking.", symbol, TF_SYMBOL);
-      return(false);
-     }
+   string active_symbol = "";
+   string tree_file = "";
+
+   #ifdef TF_MODEL_COUNT
+      for(int i = 0; i < TF_MODEL_COUNT; i++)
+        {
+         if(TF_SymbolMatch(symbol, TF_MODELS[i].symbol))
+           {
+            tf_model_index = i;
+            active_symbol = TF_MODELS[i].symbol;
+            tree_file = TF_MODELS[i].tree_file;
+            tf_threshold = TF_MODELS[i].threshold;
+            break;
+           }
+        }
+      if(tf_model_index < 0)
+        {
+         PrintFormat("TradeFilter: no model for %s - %s entries.",
+                     symbol, tf_allow_unfiltered ? "allowing (unfiltered opt-in)" : "blocking");
+         return(tf_allow_unfiltered);
+        }
+   #else
+      if(!TF_SymbolMatch(symbol, TF_SYMBOL))
+        {
+         PrintFormat("TradeFilter: symbol mismatch (chart %s, model %s). Blocking.", symbol, TF_SYMBOL);
+         return(false);
+        }
+      active_symbol = TF_SYMBOL;
+      tree_file = TF_TREE_FILE;
+      tf_threshold = TF_THRESHOLD;
+   #endif
+
    if(tf != TF_TIMEFRAME)
      {
       PrintFormat("TradeFilter: timeframe mismatch (chart %s, model %s). Blocking.",
@@ -146,18 +180,18 @@ bool TF_Init(const string symbol, ENUM_TIMEFRAMES tf, bool allowUnfilteredOnErro
 
    if(TF_Mode == 0)
      {
-      if(!FileIsExist(TF_TREE_FILE, FILE_COMMON))
+      if(!FileIsExist(tree_file, FILE_COMMON))
         {
-         PrintFormat("TradeFilter: %s not found in Common Files. Blocking.", TF_TREE_FILE);
+         PrintFormat("TradeFilter: %s not found in Common Files. Blocking.", tree_file);
          return(false);
         }
-      if(!TF_LoadModel(TF_TREE_FILE))
+      if(!TF_LoadModel(tree_file))
         {
-         PrintFormat("TradeFilter: could not load %s. Blocking.", TF_TREE_FILE);
+         PrintFormat("TradeFilter: could not load %s. Blocking.", tree_file);
          return(false);
         }
       PrintFormat("TradeFilter: model loaded (%s, %s, threshold %.4f, %d trees).",
-                  TF_SYMBOL, EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME), TF_THRESHOLD, tf_nTrees);
+                  active_symbol, EnumToString((ENUM_TIMEFRAMES)TF_TIMEFRAME), tf_threshold, tf_nTrees);
      }
    else
       Print("TradeFilter: simple rules mode (TF_Mode=1).");
@@ -206,6 +240,94 @@ double TF_Score(int direction)
    // Logistic sigmoid -> win probability.
    double winProb = 1.0 / (1.0 + MathExp(-score));
    return winProb;
+  }
+
+// Simple tree-path attribution: each tree's leaf score is split equally among the
+// features on that tree's decision path, summed over all trees. This is a rough
+// "why" for a decision - it is not full SHAP, but it names the features that were
+// on the path. Logs the top contributors.
+void TF_Explain(const int direction, const int count = 3)
+  {
+   double f[TL_N];
+   if(!TL_Features(direction, f))
+      return;
+
+   double model_input[];
+   ArrayResize(model_input, TF_N_INPUT);
+   ArrayInitialize(model_input, 0.0);
+   model_input[TF_DIR_INDEX] = (double)direction;
+   for(int slot = 0; slot < TL_N; slot++)
+     {
+      int idx = TF_SLOT_TO_INDEX[slot];
+      if(idx >= 0)
+         model_input[idx] = f[slot];
+     }
+
+   double contrib[];
+   ArrayResize(contrib, TF_N_INPUT);
+   ArrayInitialize(contrib, 0.0);
+
+   for(int t = 0; t < tf_nTrees; t++)
+     {
+      int node = tf_roots[t];
+      int path[];
+      ArrayResize(path, 0);
+      while(tf_nodes[node].feature >= 0)
+        {
+         int feat = tf_nodes[node].feature;
+         int n = ArraySize(path);
+         ArrayResize(path, n + 1);
+         path[n] = feat;
+         node = (model_input[feat] <= tf_nodes[node].threshold) ? tf_nodes[node].left : tf_nodes[node].right;
+        }
+      double leaf = tf_nodes[node].value;
+      int np = ArraySize(path);
+      if(np > 0)
+        {
+         double share = leaf / np;
+         for(int i = 0; i < np; i++)
+            contrib[path[i]] += share;
+        }
+     }
+
+   string top_names[];
+   double top_vals[];
+   ArrayResize(top_names, count);
+   ArrayResize(top_vals, count);
+   ArrayInitialize(top_vals, 0.0);
+   for(int i = 0; i < count; i++)
+      top_names[i] = "";
+
+   for(int idx = 0; idx < TF_N_INPUT; idx++)
+     {
+      double a = MathAbs(contrib[idx]);
+      for(int i = 0; i < count; i++)
+        {
+         if(top_names[i] == "" || a > MathAbs(top_vals[i]))
+           {
+            for(int j = count - 1; j > i; j--)
+              {
+               top_names[j] = top_names[j - 1];
+               top_vals[j] = top_vals[j - 1];
+              }
+            top_names[i] = TF_FEATURES[idx];
+            top_vals[i] = contrib[idx];
+            break;
+           }
+        }
+     }
+
+   string line = "";
+   for(int i = 0; i < count; i++)
+     {
+      if(top_names[i] == "")
+         break;
+      if(StringLen(line) > 0)
+         line += ", ";
+      line += top_names[i] + "=" + DoubleToString(top_vals[i], 4);
+     }
+   if(StringLen(line) > 0)
+      PrintFormat("TradeFilter: top drivers: %s", line);
   }
 
 // Rule-mode helper: one threshold condition on a logger feature slot.
@@ -259,10 +381,14 @@ bool TF_Allow(int direction)
                      tf_allow_unfiltered ? "allowing (unfiltered opt-in)" : "blocking");
       return tf_allow_unfiltered;
      }
-   bool allow = (score >= TF_THRESHOLD);
+   bool allow = (score >= tf_threshold);
    if(tf_log)
+     {
       PrintFormat("TradeFilter: dir=%+d score=%.5f %s", direction, score,
                   allow ? "ALLOW" : "SKIP");
+      if(!allow)
+         TF_Explain(direction);
+     }
    return allow;
   }
 

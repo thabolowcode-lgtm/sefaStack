@@ -13,6 +13,7 @@ import pandas as pd
 
 from . import constants as C
 from .metrics import compute_metrics, equity_curve
+from .splitting import split as _split
 from .training import TrainedModel, train_model
 
 MIN_KEPT_FOR_PASS = 30
@@ -318,6 +319,102 @@ def build_apply_results(split: object, model: object) -> Dict[str, object]:
         "rule_effects": [rule_effect(split.compare, r) for r in rules],
         "comparison": evaluate_rules(split.compare, rules),
         "driver_simulations": build_driver_simulations(split, model),
+    }
+
+
+def walk_forward_eval(
+    data: pd.DataFrame,
+    groups: Sequence[str],
+    seed: int,
+    folds: int = 3,
+) -> Optional[Dict[str, object]]:
+    """Rolling-window evaluation: retrain on an expanding window, test the next fold.
+
+    This is a stronger honesty check than a single held-out split: an edge should
+    survive being re-trained as new data arrives, not just on one lucky slice.
+    Returns None when there is not enough data to form windows.
+    """
+    df = data.sort_values("time").reset_index(drop=True)
+    n = len(df)
+    if n < 200 or folds < 1:
+        return None
+    edges = [int(n * k / (folds + 1)) for k in range(folds + 2)]
+    windows: List[Dict[str, object]] = []
+    for i in range(folds):
+        train_end = edges[i + 1]
+        test_start = edges[i + 1]
+        test_end = edges[i + 2]
+        train_df = df.iloc[:train_end]
+        test_df = df.iloc[test_start:test_end]
+        if len(train_df) < 50 or len(test_df) < 20:
+            continue
+        sp = _split(train_df, 0.8, 0.1, 0.1)
+        if len(sp.train) < 20 or len(sp.compare) < 10:
+            continue
+        model = train_model(sp.train, sp.compare, groups, seed)
+        net = test_df["net_profit"].to_numpy(float)
+        scores = model.score(test_df)
+        keep = scores >= model.threshold
+        kept_net = net[keep]
+        kept_exp = float(kept_net.mean()) if len(kept_net) else None
+        unf_exp = float(net.mean()) if len(net) else None
+        windows.append(
+            {
+                "window": i + 1,
+                "test_start": str(test_df["time"].min()) if len(test_df) else None,
+                "test_trades": int(len(test_df)),
+                "n_kept": int(keep.sum()),
+                "unfiltered_expectancy": unf_exp,
+                "filtered_expectancy": kept_exp,
+                "improved": bool(kept_exp is not None and unf_exp is not None and kept_exp > unf_exp + 1e-12),
+            }
+        )
+    if not windows:
+        return None
+    return {
+        "folds": folds,
+        "improved_windows": int(sum(1 for w in windows if w["improved"])),
+        "total_windows": len(windows),
+        "windows": windows,
+    }
+
+
+def feature_drift(
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    features: Sequence[str],
+    z_threshold: float = 2.0,
+) -> Dict[str, object]:
+    """Compare held-out feature means to training means (z-score).
+
+    A large |z| means a feature shifted between training and the test period,
+    which is a warning that the market regime may have changed and results are
+    less reliable. This is a drift flag, not a trading signal.
+    """
+    feats = [f for f in features if f != "direction"]
+    items: List[Dict[str, object]] = []
+    for f in feats:
+        tmean = float(train[f].astype(float).mean())
+        tstd = float(train[f].astype(float).std())
+        tmean_test = float(test[f].astype(float).mean())
+        z = float((tmean_test - tmean) / tstd) if tstd > 1e-12 else 0.0
+        items.append(
+            {
+                "feature": f,
+                "train_mean": tmean,
+                "test_mean": tmean_test,
+                "z": z,
+                "drifted": bool(abs(z) >= z_threshold),
+            }
+        )
+    drifted = [d for d in items if d["drifted"]]
+    max_z = max((abs(float(d["z"])) for d in items), default=0.0)
+    return {
+        "z_threshold": z_threshold,
+        "drifted_count": len(drifted),
+        "max_abs_z": max_z,
+        "drifted_features": [str(d["feature"]) for d in drifted],
+        "features": items,
     }
 
 

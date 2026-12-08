@@ -28,6 +28,8 @@ packaging==26.4
 pandas==3.1.2
 pluggy==1.7.0
 protobuf==7.36.2
+psycopg==3.3.9
+psycopg-binary==3.3.9
 pycparser==3.12
 pydantic==2.14.4
 pydantic-settings==2.16.4
@@ -42,8 +44,7 @@ redis==8.2.0
 rq==3.0.1
 scikit-learn==1.9.1
 scipy==1.18.1
-# Editable install with no version control (sefastack==1.0.0)
--e c:\users\me\downloads\sefastack\ml
+-e git+https://github.com/thabolowcode-lgtm/sefaStack.git@13953f6963a9bf19c2b23dc0fcf66d5c0a5a3b66#egg=sefastack&subdirectory=ml
 shap==0.54.1
 skl2onnx==1.20.0
 slicer==0.0.8

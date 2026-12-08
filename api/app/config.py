@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_service_key: str = ""
     supabase_jwt_secret: str = ""
+    database_url: str = ""  # direct Postgres URL for scripts/migrate.py
 
     redis_url: str = "redis://localhost:6379/0"
     datasets_bucket: str = "datasets"

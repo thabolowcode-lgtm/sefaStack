@@ -17,6 +17,7 @@ rq==3.0.1
 redis==8.2.0
 python-multipart==0.0.34
 httpx==0.29.0
+psycopg[binary]==3.3.9
 PyJWT==2.15.1
 cryptography==51.0.1
 pytest==9.2.0

@@ -27,7 +27,16 @@ class ProjectOut(BaseModel):
     description: Optional[str] = None
     symbol: str
     timeframe: str
+    production_run_id: Optional[str] = None
     created_at: str
+
+
+class ProductionSetRequest(BaseModel):
+    run_id: str
+
+
+class CombineConfigRequest(BaseModel):
+    run_ids: List[str] = Field(min_length=2, max_length=50)
 
 
 class RunCreate(BaseModel):

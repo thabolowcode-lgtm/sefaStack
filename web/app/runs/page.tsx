@@ -105,6 +105,9 @@ export default function RunsPage() {
                         </span>
                       )}
                       {r.notes && <div style={{ marginTop: 4, fontStyle: "italic" }}>{r.notes}</div>}
+                      {r.status === "failed" && r.error && (
+                        <div style={{ marginTop: 4, color: "#cf1322", fontSize: 12 }}>{r.error}</div>
+                      )}
                       {isActiveRun(r.status) && (
                         <Progress
                           size="small"

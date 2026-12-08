@@ -16,7 +16,7 @@ from . import constants as C
 from .constants import normalize_groups
 from .export import export
 from .reproducibility import library_versions
-from .report import build_apply_results, build_final_report, run_ablation
+from .report import build_apply_results, build_final_report, feature_drift, run_ablation, walk_forward_eval
 from .splitting import split
 from .training import GRID, train_model
 from .validation import validate
@@ -68,6 +68,7 @@ def run_pipeline(
     seed: int = 0,
     timeframe: Optional[str] = None,
     with_ablation: bool = False,
+    with_walk_forward: bool = False,
     locked: bool = False,
 ) -> Dict[str, object]:
     """Run the full V1 pipeline and write report.json + model artifacts to out_dir."""
@@ -93,6 +94,9 @@ def run_pipeline(
     config = _config_dict(sel_groups, selected)
     report = build_final_report(sp, selected, all_groups_model, seed, symbol, timeframe, data_hash, config)
     report["apply_results"] = build_apply_results(sp, selected)
+    report["drift"] = feature_drift(sp.train, sp.test, selected.features)
+    if with_walk_forward:
+        report["walk_forward"] = walk_forward_eval(df, sel_groups, seed)
 
     verdict_label = report["final_test"]["selected"].get("verdict", {}).get("label", "inconclusive")
 

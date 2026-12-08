@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
+import zipfile
 from typing import List, Optional
 from uuid import uuid4
 
@@ -16,7 +18,7 @@ from .config import settings
 from .deepseek import generate_insights, modify_ea, modify_ea_logger
 from . import llm
 from .queue import enqueue_training
-from .schemas import AiSettingsOut, AiSettingsUpdate, DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, InsightResponse, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, SetMergeRequest, ValidationOut
+from .schemas import AiSettingsOut, AiSettingsUpdate, CombineConfigRequest, DatasetOut, EaModifyRequest, EaModifyResponse, HealthOut, InsightResponse, ProductionSetRequest, ProjectCreate, ProjectOut, ProjectUpdate, RunCreate, RunOut, SetMergeRequest, ValidationOut
 from .security import modify_limiter, run_limiter, upload_limiter
 from .store import SupabaseStore
 
@@ -54,6 +56,7 @@ def _project_out(row: dict) -> ProjectOut:
         description=row.get("description"),
         symbol=row["symbol"],
         timeframe=row["timeframe"],
+        production_run_id=row.get("production_run_id"),
         created_at=str(row.get("created_at", "")),
     )
 
@@ -166,6 +169,54 @@ async def get_project(project_id: str, user: dict = Depends(get_current_user), s
     if not row:
         raise HTTPException(404, "Project not found.")
     return _project_out(row)
+
+
+@app.post("/api/projects/{project_id}/production", response_model=ProjectOut)
+async def set_production(
+    project_id: str,
+    body: ProductionSetRequest,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> ProjectOut:
+    """Mark a run as the production model (set it again on an older run to roll back)."""
+    run = await store.get_run(user["id"], body.run_id)
+    if not run or run.get("project_id") != project_id:
+        raise HTTPException(404, "Run not found in this project.")
+    if run.get("status") != "ready":
+        raise HTTPException(409, "Only a ready model can be set as production.")
+    row = await store.update_project(user["id"], project_id, {"production_run_id": body.run_id})
+    if not row:
+        raise HTTPException(404, "Project not found.")
+    return _project_out(row)
+
+
+@app.post("/api/runs/combine-config")
+async def combine_config(
+    body: CombineConfigRequest,
+    user: dict = Depends(get_current_user),
+    store: SupabaseStore = Depends(get_store),
+) -> Response:
+    """Combine several ready models into one multi-symbol TradeFilterConfig.mqh."""
+    from sefastack.multisymbol import combine_configs
+
+    texts = []
+    for run_id in body.run_ids:
+        run = await store.get_run(user["id"], run_id)
+        if not run or run.get("status") != "ready" or not run.get("config_path"):
+            raise HTTPException(404, "Model not ready: " + run_id)
+        raw = await store.download_bytes(settings.models_bucket, run["config_path"])
+        texts.append(raw.decode("utf-8", errors="replace"))
+
+    try:
+        combined = combine_configs(texts)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    return Response(
+        content=combined,
+        media_type="text/plain",
+        headers={"Content-Disposition": 'attachment; filename="TradeFilterConfig.mqh"'},
+    )
 
 
 @app.patch("/api/projects/{project_id}", response_model=ProjectOut)
@@ -589,6 +640,62 @@ async def run_download(run_id: str, user: dict = Depends(get_current_user), stor
             urls[short] = await store.signed_url(settings.models_bucket, p, ttl)
             names[short] = p.rsplit("/", 1)[-1]
     return {"urls": urls, "names": names, "expires_in": ttl, "verdict": row.get("verdict")}
+
+
+_PACKAGE_INSTALL = r"""SefaStack filter package
+========================
+
+Extract this zip, then copy the files into your MetaTrader 5 data folder
+(File -> Open Data Folder):
+
+  1. Include\TradeFilter.mqh          ->  MQL5\Include\TradeFilter.mqh
+  2. Include\TradeLogger.mqh          ->  MQL5\Include\TradeLogger.mqh
+  3. Include\TradeFilterConfig.mqh    ->  MQL5\Include\TradeFilterConfig.mqh
+  4. Common_Files\<tree>.txt          ->  MQL5\Common\Files\<tree>.txt
+
+The tree filename in step 4 must match the TF_TREE_FILE line inside
+TradeFilterConfig.mqh exactly.
+
+Then recompile your EA (F7) in MetaEditor. The filter only gates NEW entries;
+it never touches exits, stops or sizing.
+"""
+
+
+@app.get("/api/runs/{run_id}/download-package")
+async def run_download_package(run_id: str, user: dict = Depends(get_current_user), store: SupabaseStore = Depends(get_store)) -> Response:
+    """Download the full filter package (includes + config + tree) as a zip."""
+    row = await store.get_run(user["id"], run_id)
+    if not row:
+        raise HTTPException(404, "Run not found.")
+    if row.get("status") != "ready" or not row.get("config_path") or not row.get("tree_path"):
+        raise HTTPException(409, "Model not ready.")
+
+    config_bytes = await store.download_bytes(settings.models_bucket, row["config_path"])
+    tree_bytes = await store.download_bytes(settings.models_bucket, row["tree_path"])
+    tree_name = row["tree_path"].rsplit("/", 1)[-1]
+
+    filter_path = os.path.join(_MQL5_DIR, "TradeFilter.mqh")
+    logger_path = os.path.join(_MQL5_DIR, "TradeLogger.mqh")
+    with open(filter_path, "r", encoding="utf-8") as f:
+        filter_bytes = f.read()
+    with open(logger_path, "r", encoding="utf-8") as f:
+        logger_bytes = f.read()
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("sefastack_filter/Include/TradeFilter.mqh", filter_bytes)
+        z.writestr("sefastack_filter/Include/TradeLogger.mqh", logger_bytes)
+        z.writestr("sefastack_filter/Include/TradeFilterConfig.mqh", config_bytes.decode("utf-8", errors="replace"))
+        z.writestr("sefastack_filter/Common_Files/" + tree_name, tree_bytes)
+        z.writestr("sefastack_filter/INSTALL.txt", _PACKAGE_INSTALL)
+
+    buf.seek(0)
+    version = row.get("version") or 1
+    return Response(
+        content=buf.read(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="sefastack_filter_v{version}.zip"'},
+    )
 
 
 @app.post("/api/runs/{run_id}/modify-ea", response_model=EaModifyResponse)
